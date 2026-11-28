@@ -343,3 +343,185 @@ async def test_mode_reports_unavailable_without_kernel(home, monkeypatch):
         await client.close()
 
 
+
+
+# --- Swarm configuration (/api/mobile/kanban/swarm*) -------------------------
+#
+# The swarm endpoints only READ the agent's configuration and, on request,
+# install the worker profile + kanban toolset + gateway dispatcher. These tests
+# pin the three states the app distinguishes: missing configuration, a
+# successful idempotent install, and a legacy agent without profile support.
+
+@pytest.mark.asyncio
+async def test_swarm_status_reports_missing_worker_profile(home, monkeypatch):
+    monkeypatch.setattr(
+        kanban_routes, "_profile_exists", lambda name: name == "default"
+    )
+    client = await _start(home)
+    try:
+        resp = await client.get("/api/mobile/kanban/swarm", headers=AUTH)
+        assert resp.status == 200
+        data = await resp.json()
+        assert data["ok"] is True
+        assert data["available"] is True
+        assert data["ready"] is False
+        assert data["profiles"]["worker"] == "swarm"
+        assert data["profiles"]["missing"] == ["swarm"]
+        assert data["profiles"]["worker_exists"] is False
+        assert data["kanban_toolset"] is False
+        assert data["dispatch_in_gateway"] is True
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_swarm_install_is_idempotent(home, monkeypatch):
+    state = {"swarm": False}
+    created: list[str] = []
+    monkeypatch.setattr(
+        kanban_routes,
+        "_profile_exists",
+        lambda name: name == "default" or (name == "swarm" and state["swarm"]),
+    )
+
+    def _create() -> None:
+        created.append("swarm")
+        state["swarm"] = True
+
+    monkeypatch.setattr(kanban_routes, "_create_swarm_worker_profile", _create)
+    client = await _start(home)
+    try:
+        first = await (
+            await client.post("/api/mobile/kanban/swarm/install", headers=AUTH)
+        ).json()
+        assert first["ok"] is True
+        assert first["ready"] is True
+        assert first["created"] == ["swarm"]
+        assert first["already"] == []
+        assert first["kanban_toolset"] is True
+        assert first["dispatch_in_gateway"] is True
+        assert first["restart_required"] is False
+        assert created == ["swarm"]
+
+        # Second call: nothing recreated, still ready.
+        second = await (
+            await client.post("/api/mobile/kanban/swarm/install", headers=AUTH)
+        ).json()
+        assert second["created"] == []
+        assert second["already"] == ["swarm"]
+        assert second["ready"] is True
+        assert created == ["swarm"]
+
+        config = (home / "config.yaml").read_text(encoding="utf-8")
+        assert "dispatch_in_gateway: true" in config
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_swarm_install_reports_restart_when_dispatcher_was_off(home, monkeypatch):
+    (home / "config.yaml").write_text(
+        "kanban:\n  dispatch_in_gateway: false\n"
+        "platform_toolsets:\n  api_server:\n    - file\n"
+        "  cli:\n    - web\n    - terminal\n",
+        encoding="utf-8",
+    )
+    state = {"swarm": True}
+    monkeypatch.setattr(
+        kanban_routes,
+        "_profile_exists",
+        lambda name: state["swarm"] or name == "default",
+    )
+    client = await _start(home)
+    try:
+        before = (await (await client.get("/api/mobile/kanban/swarm", headers=AUTH)).json())
+        assert before["ready"] is False
+        assert before["profiles"]["missing"] == []
+        assert before["dispatch_in_gateway"] is False
+
+        data = await (
+            await client.post("/api/mobile/kanban/swarm/install", headers=AUTH)
+        ).json()
+        assert data["restart_required"] is True
+        assert data["dispatch_in_gateway"] is True
+        assert data["kanban_toolset"] is True
+        assert data["ready"] is True
+        config = (home / "config.yaml").read_text(encoding="utf-8")
+        assert "dispatch_in_gateway: true" in config
+        assert "- kanban" in config
+        # Enabling swarm must EXTEND the api_server list, never replace it,
+        # and must leave the other platforms alone.
+        assert "- file" in config
+        assert "- web" in config and "- terminal" in config
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_swarm_requires_bearer_key(home):
+    client = await _start(home)
+    try:
+        assert (await client.get("/api/mobile/kanban/swarm")).status == 401
+        assert (
+            await client.post("/api/mobile/kanban/swarm/install")
+        ).status == 401
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_swarm_reports_unavailable_without_profile_support(home, monkeypatch):
+    def _boom(name):
+        raise kanban_routes.KanbanUnavailable(
+            "profile management is not available on this agent"
+        )
+
+    monkeypatch.setattr(kanban_routes, "_profile_exists", _boom)
+    client = await _start(home)
+    try:
+        resp = await client.get("/api/mobile/kanban/swarm", headers=AUTH)
+        assert resp.status == 501
+        body = await resp.json()
+        assert body["ok"] is False
+        assert "profile" in body["error"].lower()
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_swarm_status_never_writes_config(home, monkeypatch):
+    """The readiness probe is documented read-only: pin it."""
+    monkeypatch.setattr(kanban_routes, "_profile_exists", lambda name: name == "default")
+    before = (home / "config.yaml").read_bytes()
+    client = await _start(home)
+    try:
+        assert (await client.get("/api/mobile/kanban/swarm", headers=AUTH)).status == 200
+        assert (await client.get("/api/mobile/kanban/swarm", headers=AUTH)).status == 200
+    finally:
+        await client.close()
+    assert (home / "config.yaml").read_bytes() == before
+
+
+def test_create_worker_profile_clones_the_active_profile():
+    """The profile clone is the only call that can really fail in production
+    (signature drift, missing credentials). Assert the exact kwargs."""
+    import types
+
+    calls: list[tuple[tuple, dict]] = []
+    fake = types.SimpleNamespace(
+        create_profile=lambda *a, **kw: calls.append((a, kw)),
+        profile_exists=lambda name: False,
+    )
+    sys.modules["hermes_cli.profiles"] = fake
+    try:
+        kanban_routes._create_swarm_worker_profile()
+    finally:
+        sys.modules.pop("hermes_cli.profiles", None)
+
+    assert len(calls) == 1
+    args, kwargs = calls[0]
+    assert args == ("swarm",)
+    # config.yaml + .env: a bare profile would spawn with no model or keys.
+    assert kwargs["clone_config"] is True
+    assert kwargs["no_alias"] is True
+    assert "description" in kwargs

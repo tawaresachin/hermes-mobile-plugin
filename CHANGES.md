@@ -1,5 +1,50 @@
 # Hermes Mobile QR Plugin
 
+## 0.0.46 — Swarm configuration, installed from the phone
+
+The chat app's per-session Swarm toggle orchestrates a real Kanban Swarm v1
+graph (`hermes kanban swarm`: parallel workers → verifier → synthesizer) on the
+agent's own board. That works only when the host is swarm-ready, and the phone
+could not check or fix that — the app had no way to learn that a worker profile
+was missing, and a card assigned to a missing profile is refused by the
+dispatcher's spawn gate (and auto-blocked after a couple of failures).
+
+Two routes make the phone self-sufficient:
+
+- `GET /api/mobile/kanban/swarm` reports readiness: the worker/verifier/
+  synthesizer profile names, which profiles are missing, whether the `kanban`
+  toolset is on the `api_server` platform, and whether
+  `kanban.dispatch_in_gateway` is set. Nothing is written.
+- `POST /api/mobile/kanban/swarm/install` is the one idempotent fix: it creates
+  the `swarm` profile as a config+env clone of the active profile (so it has a
+  working model and credentials — messaging channels are stripped by the
+  agent's own `create_profile`), then turns on the api_server `kanban` toolset
+  and the gateway dispatcher. It reports `created` / `already`, the resulting
+  `ready`, and `restart_required` when the dispatcher flag changed (the gateway
+  reads that flag at boot, so a swarm created before the restart would sit
+  undispatched and the app asks for a restart instead of switching on).
+- All three swarm roles use that one profile: worker, verifier and synthesizer
+  cards are ephemeral scratch runs, so pointing them at the interactive
+  `default` profile would make a swarm depend on a gateway that is busy serving
+  chats, and on skills (`requesting-code-review`, `humanizer`) that profile may
+  not have. The clone carries the same skills and credentials by construction.
+- The install route requires a non-empty gateway key (`require_key_strict`,
+  the same rule the profile routes follow): it clones `.env` and rewrites
+  `config.yaml`, so a keyless gateway must not expose it to the LAN.
+- The clone gets its own 300 s deadline. The generic 30 s budget would cancel
+  the awaiter while the copy kept running, reporting failure for a host that
+  was mid-install (a skills tree copy is 10 s on a laptop, minutes on Termux).
+- `ready` is honest about what it knows: it reflects `config.yaml` only. A
+  dispatcher that is paused, disabled by
+  `HERMES_KANBAN_DISPATCH_IN_GATEWAY=0`, or refusing because another gateway
+  holds the dispatcher lock still reports `ready: true` — the app's first swarm
+  then reports the failure on its own cards, which is why the directive tells
+  the agent never to claim a swarm it did not create.
+
+Older agents without the profiles module answer 501, and older plugins answer
+404; the app tells the user which of the two to update instead of pretending
+the setup succeeded.
+
 ## 0.0.45 — Kanban bridge for the mobile app
 
 The agent's Kanban board only had a dashboard web-plugin API (FastAPI, served

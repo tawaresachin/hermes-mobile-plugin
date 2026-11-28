@@ -15,6 +15,8 @@ thin aiohttp adapters over the same DB/kernel:
   POST /api/mobile/kanban/tasks/{id}/actions  {action, ...}
   GET  /api/mobile/kanban/events?since= -> events after a cursor (notifier)
   GET  /api/mobile/kanban/assignees      -> [{name, on_disk, counts}]
+  GET /api/mobile/kanban/swarm -> swarm readiness (profiles/toolset/dispatcher)
+  POST /api/mobile/kanban/swarm/install -> idempotent host setup for Swarm mode
 
 ``mode`` is the agent-side switch: the ``kanban`` toolset on the api_server
 platform (so chats can use the board) plus ``kanban.dispatch_in_gateway`` (so
@@ -33,16 +35,23 @@ import asyncio
 import json
 import logging
 import sqlite3
+import threading
 import time
 from typing import Any, Optional
 
 from aiohttp import web
 
+from .agent_profiles_routes import require_key_strict
 from .audio_routes import _json_response, _read_json, require_key
 
 logger = logging.getLogger(__name__)
 
 _BLOCKING_TIMEOUT_SECONDS = 30.0
+# Installing the swarm worker profile clones config.yaml/.env/SOUL.md and the
+# skills tree (10 s on a laptop, plausibly minutes on Termux/phone storage).
+# The generic 30 s deadline would cancel the awaiter while the clone kept
+# running, leaving a half-applied host; this operation gets its own budget.
+_SWARM_INSTALL_TIMEOUT_SECONDS = 300.0
 
 
 class KanbanUnavailable(RuntimeError):
@@ -84,6 +93,12 @@ def _workflow() -> Any:
 async def _in_thread(fn: Any, *args: Any, **kwargs: Any) -> Any:
     return await asyncio.wait_for(
         asyncio.to_thread(fn, *args, **kwargs), timeout=_BLOCKING_TIMEOUT_SECONDS
+    )
+
+
+async def _in_thread_long(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    return await asyncio.wait_for(
+        asyncio.to_thread(fn, *args, **kwargs), timeout=_SWARM_INSTALL_TIMEOUT_SECONDS
     )
 
 
@@ -290,6 +305,133 @@ def _set_config_mode(enabled: bool) -> dict[str, Any]:
         "toolsets": sorted(base),
         "explicit": True,
         "restart_required": before != after,
+    }
+
+
+# --- Swarm (Kanban Swarm v1) -------------------------------------------------
+#
+# ``hermes kanban swarm`` is native to the agent: it builds a durable graph of
+# parallel worker cards -> one verifier -> one synthesizer on the board. Three
+# host-side things must be true before a phone can use it, and none of them is
+# something the app can do over HTTP on its own:
+#
+#   1. the worker profile must exist — the dispatcher's spawn gate refuses a
+#      card assigned to a missing profile and auto-blocks it after
+#      ``kanban.failure_limit`` spawn failures;
+#   2. the ``kanban`` toolset must be on the api_server platform, so the chat
+#      turn that carries the swarm directive can create the graph at all;
+#   3. ``kanban.dispatch_in_gateway`` must be true, so the gateway actually
+#      runs the cards (read at gateway boot — hence ``restart_required``).
+#
+# The phone cannot run the CLI, so the plugin installs that configuration on
+# request and reports readiness. Nothing here invents a swarm: it only makes
+# the agent's own swarm reachable.
+
+# One profile for every role. The swarm cards are ephemeral (scratch
+# workspaces, no user-facing session), so the verifier/synthesizer gain nothing
+# from the user's interactive `default` profile — while pointing them at it
+# means a swarm depends on a profile whose gateway is busy serving chats, and
+# on skills (`requesting-code-review`, `humanizer`) that `default` may not
+# have. The worker clone has credentials and the same skills by construction.
+SWARM_WORKER_PROFILE = "swarm"
+SWARM_VERIFIER_PROFILE = "swarm"
+SWARM_SYNTHESIZER_PROFILE = "swarm"
+
+# Two clients (or a double-tapped button on a slow link) must not race the same
+# profile creation: the second one would fail with "already exists" and report
+# a failed install for a host that is in fact ready.
+_SWARM_INSTALL_LOCK = threading.Lock()
+
+
+def _profile_exists(name: str) -> bool:
+    try:
+        from hermes_cli.profiles import profile_exists  # type: ignore
+    except Exception as exc:  # noqa: BLE001 - older agent without profiles
+        raise KanbanUnavailable(
+            "profile management is not available on this agent"
+        ) from exc
+    return bool(profile_exists(name))
+
+
+def _swarm_profiles() -> dict[str, Any]:
+    worker_exists = _profile_exists(SWARM_WORKER_PROFILE)
+    # All three roles share one profile, so it is missing once, not thrice.
+    missing = [] if worker_exists else [SWARM_WORKER_PROFILE]
+    return {
+        "worker": SWARM_WORKER_PROFILE,
+        "verifier": SWARM_VERIFIER_PROFILE,
+        "synthesizer": SWARM_SYNTHESIZER_PROFILE,
+        "worker_exists": worker_exists,
+        "missing": missing,
+    }
+
+
+def _swarm_status() -> dict[str, Any]:
+    """Read-only readiness probe. Never writes config or creates profiles."""
+    mode = _config_mode()
+    profiles = _swarm_profiles()
+    ready = bool(
+        mode["enabled"] and mode["dispatch_in_gateway"] and not profiles["missing"]
+    )
+    return {
+        "ok": True,
+        "available": True,
+        "ready": ready,
+        "profiles": profiles,
+        "kanban_toolset": bool(mode["enabled"]),
+        "dispatch_in_gateway": bool(mode["dispatch_in_gateway"]),
+        "toolsets": mode["toolsets"],
+    }
+
+
+def _create_swarm_worker_profile() -> None:
+    """Create the worker profile as a clone of the active one.
+
+    ``clone_config`` copies config.yaml/.env/SOUL.md and installed skills, so
+    the worker inherits a working model and credentials — a bare profile would
+    spawn and immediately fail to authenticate. Messaging channels are
+    stripped by ``create_profile`` itself (two profiles must never share a bot
+    token), and no shell alias is written for a profile the user never opens.
+    """
+    from hermes_cli.profiles import create_profile  # type: ignore
+
+    create_profile(
+        SWARM_WORKER_PROFILE,
+        clone_config=True,
+        no_alias=True,
+        description="Kanban Swarm v1 worker (created by hermes-mobile-plugin)",
+    )
+
+
+def _install_swarm() -> dict[str, Any]:
+    """Idempotently make this agent swarm-ready. Safe to call repeatedly."""
+    with _SWARM_INSTALL_LOCK:
+        return _install_swarm_locked()
+
+
+def _install_swarm_locked() -> dict[str, Any]:
+    created: list[str] = []
+    already: list[str] = []
+    before = _swarm_profiles()
+    if before["worker_exists"]:
+        already.append(SWARM_WORKER_PROFILE)
+    else:
+        _create_swarm_worker_profile()
+        created.append(SWARM_WORKER_PROFILE)
+
+    # Turns the api_server kanban toolset on and the gateway dispatcher with it.
+    mode = _set_config_mode(True)
+    after = _swarm_status()
+    return {
+        "ok": True,
+        "available": True,
+        "ready": after["ready"],
+        "created": created,
+        "already": already,
+        "profiles": after["profiles"],
+        "kanban_toolset": after["kanban_toolset"],
+        "dispatch_in_gateway": after["dispatch_in_gateway"],
+        "restart_required": bool(mode.get("restart_required")),
     }
 
 
@@ -598,6 +740,31 @@ async def _assignees(request: web.Request) -> web.Response:
         return _error(f"Could not list assignees: {exc}", 500)
 
 
+@require_key
+async def _swarm_get(request: web.Request) -> web.Response:
+    try:
+        return _json_response(await _in_thread(_swarm_status))
+    except KanbanUnavailable as exc:
+        return _unavailable(exc)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("swarm status failed")
+        return _error(f"Could not read Swarm status: {exc}", 500)
+
+
+@require_key_strict
+async def _swarm_install(request: web.Request) -> web.Response:
+    """Creates a profile from a clone of the active one, so it is held to the
+    same key requirement as the other profile-writing routes: a keyless
+    gateway must not hand `.env` credentials to anyone on the LAN."""
+    try:
+        return _json_response(await _in_thread_long(_install_swarm))
+    except KanbanUnavailable as exc:
+        return _unavailable(exc)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("swarm install failed")
+        return _error(f"Could not install the Swarm configuration: {exc}", 500)
+
+
 def register(app: web.Application) -> None:
     app.router.add_get("/api/mobile/kanban/mode", _mode_get)
     app.router.add_put("/api/mobile/kanban/mode", _mode_put)
@@ -609,8 +776,11 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/mobile/kanban/tasks/{task_id}/actions", _action)
     app.router.add_get("/api/mobile/kanban/events", _events)
     app.router.add_get("/api/mobile/kanban/assignees", _assignees)
+    app.router.add_get("/api/mobile/kanban/swarm", _swarm_get)
+    app.router.add_post("/api/mobile/kanban/swarm/install", _swarm_install)
     logger.info(
         "[hermes-mobile-plugin] kanban routes registered: GET/PUT /api/mobile/kanban/mode, "
         "GET /api/mobile/kanban/board, POST /api/mobile/kanban/tasks, "
-        "GET/POST task detail/comments/actions, GET events/assignees"
+        "GET/POST task detail/comments/actions, GET events/assignees, "
+        "GET /api/mobile/kanban/swarm, POST /api/mobile/kanban/swarm/install"
     )
