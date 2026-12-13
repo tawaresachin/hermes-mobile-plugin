@@ -21,6 +21,7 @@ import asyncio
 import functools
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -37,6 +38,7 @@ _BLOCKING_TIMEOUT_SECONDS = 30
 _MAX_ITEMS = 200
 _CONFIG_NAMES = ("config.yaml", "config.yml")
 _MCP_KEYS = ("mcpServers", "mcp_servers", "mcp")
+_PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 
 def require_key_strict(handler: Any) -> Any:
@@ -118,7 +120,28 @@ def _read_yaml(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _configs_from_env() -> list[Path]:
+def _profile_root(profile: str | None) -> Path:
+    """Resolve an explicit profile name to its home; no profile = launch home."""
+    if not profile:
+        return Path(HERMES_HOME)
+    try:
+        from hermes_cli.profiles import get_profile_dir
+
+        return get_profile_dir(profile)
+    except ImportError:
+        # Enough for a plugin-only test host: never guess a path from unsafe input.
+        canon = profile.strip().lower()
+        if canon == "default":
+            return Path(HERMES_HOME)
+        if not _PROFILE_ID_RE.match(canon):
+            raise ValueError(f"invalid profile name: {profile!r}") from None
+        return Path(HERMES_HOME) / "profiles" / canon
+
+
+def _configs_from_env(profile: str | None = None) -> list[Path]:
+    if profile:
+        path = _profile_root(profile) / "config.yaml"
+        return [path] if path.is_file() else []
     paths: list[Path] = []
     for env_name in ("HERMES_HOME", "HERMES_CONFIG_DIR", "HERMES_PROFILE_DIR"):
         value = os.environ.get(env_name, "").strip()
@@ -130,10 +153,11 @@ def _configs_from_env() -> list[Path]:
     return paths
 
 
-def _get_mcp_servers() -> list[dict[str, Any]]:
+def _get_mcp_servers(profile: str | None = None) -> list[dict[str, Any]]:
     """Collect MCP servers from this profile's config.yaml (never .env)."""
-    candidates = _configs_from_env()
-    candidates.append(Path(HERMES_HOME) / "config.yaml")
+    candidates = _configs_from_env(profile)
+    if not profile:
+        candidates.append(Path(HERMES_HOME) / "config.yaml")
 
     servers: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -159,9 +183,9 @@ def _get_mcp_servers() -> list[dict[str, Any]]:
     return servers
 
 
-def _get_plugins() -> list[dict[str, Any]]:
-    """Installed plugins from HERMES_HOME/plugins (no absolute paths)."""
-    root = Path(HERMES_HOME) / "plugins"
+def _get_plugins(profile: str | None = None) -> list[dict[str, Any]]:
+    """Installed plugins from this profile's plugins dir (no absolute paths)."""
+    root = _profile_root(profile) / "plugins"
     plugins: list[dict[str, Any]] = []
     if not root.is_dir():
         return plugins
@@ -186,9 +210,9 @@ def _get_plugins() -> list[dict[str, Any]]:
     return plugins
 
 
-def _get_projects() -> list[dict[str, Any]]:
-    """Projects from HERMES_HOME/projects."""
-    root = Path(HERMES_HOME) / "projects"
+def _get_projects(profile: str | None = None) -> list[dict[str, Any]]:
+    """Projects from this profile's projects dir."""
+    root = _profile_root(profile) / "projects"
     projects: list[dict[str, Any]] = []
     if not root.is_dir():
         return projects
@@ -211,7 +235,7 @@ def _get_projects() -> list[dict[str, Any]]:
     return projects
 
 
-def _get_skills() -> list[dict[str, Any]]:
+def _get_skills(profile: str | None = None) -> list[dict[str, Any]]:
     """Skills from the same catalog as /api/mobile/skills, with enabled state."""
     try:
         from .skills_routes import _disabled_names, _list_skills
@@ -243,7 +267,7 @@ def _get_skills() -> list[dict[str, Any]]:
     return skills
 
 
-def _get_capabilities() -> list[dict[str, Any]]:
+def _get_capabilities(profile: str | None = None) -> list[dict[str, Any]]:
     """Static capability manifest kept in sync with plugin.yaml registration."""
     return [
         {
@@ -285,83 +309,92 @@ def _get_capabilities() -> list[dict[str, Any]]:
     ]
 
 
-async def _safe_discovery(fn: Any, *args: Any) -> Any:
-    return await _in_thread(fn, *args)
+async def _safe_discovery(fn: Any, profile: str | None = None, *args: Any) -> Any:
+    """Run discovery off-loop, inside the profile's config scope when named."""
+    if not profile:
+        return await _in_thread(fn, profile, *args)
+    # Validate the untrusted name here as well: the host scope checks existence,
+    # but this seam owns the API's 400-for-invalid-name contract.
+    _profile_root(profile)
+    try:
+        from hermes_cli.web_routers._common import config_scoped_to_thread
+    except ImportError:
+        return await _in_thread(fn, profile, *args)
+    return await asyncio.wait_for(
+        config_scoped_to_thread(profile, lambda: fn(profile, *args)),
+        timeout=_BLOCKING_TIMEOUT_SECONDS,
+    )
+
+
+def _request_profile(request: web.Request) -> str | None:
+    return (request.query.get("profile") or "").strip() or None
 
 
 def _failure(what: str) -> web.Response:
     return _json_response({"ok": False, "error": f"Unable to load {what}"}, status=500)
 
 
+def _invalid_profile(exc: ValueError) -> web.Response:
+    return _json_response({"ok": False, "error": str(exc)}, status=400)
+
+
+async def _discover_items(what: str, key: str, fn: Any, profile: str | None) -> web.Response:
+    try:
+        items = await _safe_discovery(fn, profile)
+        return _json_response({"ok": True, key: items, "count": len(items)})
+    except ValueError as exc:
+        return _invalid_profile(exc)
+    except Exception:
+        logger.exception("list %s failed", what)
+        return _failure(what)
+
+
 @require_key_strict
 async def _capabilities_route(request: web.Request) -> web.Response:
-    try:
-        caps = await _safe_discovery(_get_capabilities)
-        return _json_response({"ok": True, "capabilities": caps, "count": len(caps)})
-    except Exception:
-        logger.exception("capability discovery failed")
-        return _failure("capabilities")
+    return await _discover_items(
+        "capabilities", "capabilities", _get_capabilities, _request_profile(request))
 
 
 @require_key_strict
 async def _plugins_route(request: web.Request) -> web.Response:
-    try:
-        plugins = await _safe_discovery(_get_plugins)
-        return _json_response({"ok": True, "plugins": plugins, "count": len(plugins)})
-    except Exception:
-        logger.exception("list plugins failed")
-        return _failure("plugins")
+    return await _discover_items(
+        "plugins", "plugins", _get_plugins, _request_profile(request))
 
 
 @require_key_strict
 async def _mcp_servers_route(request: web.Request) -> web.Response:
-    try:
-        servers = await _safe_discovery(_get_mcp_servers)
-        return _json_response({"ok": True, "mcp_servers": servers, "count": len(servers)})
-    except Exception:
-        logger.exception("list MCP servers failed")
-        return _failure("MCP servers")
+    return await _discover_items(
+        "MCP servers", "mcp_servers", _get_mcp_servers, _request_profile(request))
 
 
 @require_key_strict
 async def _projects_route(request: web.Request) -> web.Response:
-    try:
-        projects = await _safe_discovery(_get_projects)
-        return _json_response({"ok": True, "projects": projects, "count": len(projects)})
-    except Exception:
-        logger.exception("list projects failed")
-        return _failure("projects")
+    return await _discover_items(
+        "projects", "projects", _get_projects, _request_profile(request))
 
 
 @require_key_strict
 async def _skills_route(request: web.Request) -> web.Response:
-    try:
-        skills = await _safe_discovery(_get_skills)
-        return _json_response({"ok": True, "skills": skills, "count": len(skills)})
-    except Exception:
-        logger.exception("list skills failed")
-        return _failure("skills")
+    return await _discover_items(
+        "skills", "skills", _get_skills, _request_profile(request))
 
 
 @require_key_strict
 async def _legacy_mcp_servers_route(request: web.Request) -> web.Response:
     """Older installed apps expect the key ``servers``."""
-    try:
-        servers = await _safe_discovery(_get_mcp_servers)
-        return _json_response({"ok": True, "servers": servers, "count": len(servers)})
-    except Exception:
-        logger.exception("list MCP servers failed")
-        return _failure("MCP servers")
+    return await _discover_items(
+        "MCP servers", "servers", _get_mcp_servers, _request_profile(request))
 
 
 @require_key_strict
 async def _all_capabilities_route(request: web.Request) -> web.Response:
+    profile = _request_profile(request)
     try:
         plugins, servers, projects, skills = await asyncio.gather(
-            _safe_discovery(_get_plugins),
-            _safe_discovery(_get_mcp_servers),
-            _safe_discovery(_get_projects),
-            _safe_discovery(_get_skills),
+            _safe_discovery(_get_plugins, profile),
+            _safe_discovery(_get_mcp_servers, profile),
+            _safe_discovery(_get_projects, profile),
+            _safe_discovery(_get_skills, profile),
         )
         return _json_response(
             {
@@ -378,6 +411,8 @@ async def _all_capabilities_route(request: web.Request) -> web.Response:
                 },
             }
         )
+    except ValueError as exc:
+        return _invalid_profile(exc)
     except Exception:
         logger.exception("combined capability discovery failed")
         return _failure("capabilities")
@@ -386,9 +421,11 @@ async def _all_capabilities_route(request: web.Request) -> web.Response:
 @require_key_strict
 async def _all_route(request: web.Request) -> web.Response:
     """Legacy aggregate shape kept for older installed apps."""
+    profile = _request_profile(request)
     try:
         caps, servers = await asyncio.gather(
-            _safe_discovery(_get_capabilities), _safe_discovery(_get_mcp_servers)
+            _safe_discovery(_get_capabilities, profile),
+            _safe_discovery(_get_mcp_servers, profile),
         )
         return _json_response(
             {
@@ -398,6 +435,8 @@ async def _all_route(request: web.Request) -> web.Response:
                 "counts": {"capabilities": len(caps), "mcp_servers": len(servers)},
             }
         )
+    except ValueError as exc:
+        return _invalid_profile(exc)
     except Exception:
         logger.exception("combined discovery failed")
         return _failure("capabilities")

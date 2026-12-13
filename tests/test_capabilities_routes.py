@@ -7,6 +7,7 @@ that the url userinfo is redacted.
 """
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -236,3 +237,98 @@ async def test_http_capability_routes_fail_closed(tmp_path, monkeypatch):
                 assert (await resp.json())["error"] == "unauthorized"
         finally:
             await _close(client, original)
+
+
+# ── Optional ?profile= scoping (global default must remain unchanged) ──────
+
+
+def _stub_host_profile_scope(monkeypatch) -> None:
+    """Unit tests fake profile homes; skip the host's real-profile registry.
+
+    Only a machine running Hermes Agent has ``hermes_cli``. On a bare CI venv
+    the host seam cannot be imported (nor can it be stubbed), so skip instead
+    of failing on an environment the plugin does not control.
+    """
+    _common = pytest.importorskip(
+        "hermes_cli.web_routers._common",
+        reason="needs a Hermes Agent install (host profile-scope seam)",
+    )
+
+    async def _no_scope(profile, fn):
+        return await asyncio.to_thread(fn)
+
+    monkeypatch.setattr(_common, "config_scoped_to_thread", _no_scope)
+
+
+def _write_tree(root: Path, label: str) -> None:
+    (root / "plugins" / f"{label}-plugin").mkdir(parents=True)
+    (root / "plugins" / f"{label}-plugin" / "plugin.yaml").write_text(
+        f"version: 1.0\nname: {label}-plugin\n", encoding="utf-8")
+    (root / "projects" / f"{label}-project").mkdir(parents=True)
+    (root / "projects" / f"{label}-project" / "project.yaml").write_text(
+        f"description: {label} project\n", encoding="utf-8")
+    (root / "config.yaml").write_text(
+        f"mcp_servers:\n  {label}-mcp:\n    command: ['echo', '{label}']\n",
+        encoding="utf-8")
+
+
+def test_profile_scope_reads_only_that_profile(tmp_path, monkeypatch):
+    global_root = tmp_path / "global"
+    scoped_root = tmp_path / "profiles" / "work"
+    _write_tree(global_root, "global")
+    _write_tree(scoped_root, "work")
+    monkeypatch.setattr(capabilities_routes, "HERMES_HOME", global_root)
+    monkeypatch.setattr(capabilities_routes, "_profile_root", lambda p: scoped_root if p == "work" else global_root)
+
+    assert [s["name"] for s in capabilities_routes._get_mcp_servers("work")] == ["work-mcp"]
+    assert [p["name"] for p in capabilities_routes._get_plugins("work")] == ["work-plugin"]
+    assert [p["name"] for p in capabilities_routes._get_projects("work")] == ["work-project"]
+    # No profile still means launch home, exactly as before.
+    assert [s["name"] for s in capabilities_routes._get_mcp_servers()] == ["global-mcp"]
+
+
+@pytest.mark.asyncio
+async def test_http_capabilities_all_supports_profile_query(tmp_path, monkeypatch):
+    for name in ("HERMES_HOME", "HERMES_CONFIG_DIR", "HERMES_PROFILE_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    global_root = tmp_path / "global"
+    scoped_root = tmp_path / "profiles" / "work"
+    _write_tree(global_root, "global")
+    _write_tree(scoped_root, "work")
+    original = capabilities_routes.HERMES_HOME
+    capabilities_routes.HERMES_HOME = global_root
+    monkeypatch.setattr(capabilities_routes, "_profile_root", lambda p: scoped_root if p == "work" else global_root)
+    _stub_host_profile_scope(monkeypatch)
+    app = web.Application()
+    app["api_server_adapter"] = _Adapter()
+    capabilities_routes.register(app)
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        resp = await client.get(
+            "/api/mobile/capabilities/all?profile=work",
+            headers={"Authorization": "Bearer scoped"})
+        assert resp.status == 200
+        payload = await resp.json()
+        assert payload["ok"] is True
+        assert [s["name"] for s in payload["mcp_servers"]] == ["work-mcp"]
+        assert [p["name"] for p in payload["plugins"]] == ["work-plugin"]
+        assert [p["name"] for p in payload["projects"]] == ["work-project"]
+    finally:
+        await _close(client, original)
+
+
+@pytest.mark.asyncio
+async def test_http_capabilities_reject_invalid_profile(tmp_path, monkeypatch):
+    client, original = await _client(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        capabilities_routes, "_profile_root",
+        lambda p: (_ for _ in ()).throw(ValueError("invalid profile name: '../bad'")))
+    try:
+        resp = await client.get(
+            "/api/mobile/capabilities/all?profile=..%2Fbad",
+            headers={"Authorization": "Bearer scoped"})
+        assert resp.status == 400
+        assert (await resp.json())["ok"] is False
+    finally:
+        await _close(client, original)
