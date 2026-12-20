@@ -35,25 +35,58 @@ async def _client() -> TestClient:
     return client
 
 
-def _mocked_request(remote: str):
+def _mocked_request(remote: str, headers: dict | None = None):
     transport = mock.Mock()
     transport.get_extra_info.return_value = (remote, 51000)
     protocol = mock.Mock()
     protocol.peername = (remote, 51000)
     protocol.sockname = ("127.0.0.1", 9000)
     protocol.ssl_context = None
-    return make_mocked_request("GET", "/pair", protocol=protocol)
+    return make_mocked_request("GET", "/pair", headers=headers, protocol=protocol)
 
 
-def test_is_loopback_accepts_loopback_addresses_only() -> None:
-    assert pair_routes.is_loopback("127.0.0.1") is True
-    assert pair_routes.is_loopback("127.0.0.2") is True
-    assert pair_routes.is_loopback("::1") is True
-    assert pair_routes.is_loopback("192.168.1.3") is False
-    assert pair_routes.is_loopback("100.89.25.56") is False
-    assert pair_routes.is_loopback("") is False
-    assert pair_routes.is_loopback(None) is False
-    assert pair_routes.is_loopback("not-an-ip") is False
+def test_host_is_loopback() -> None:
+    assert pair_routes._host_is_loopback("localhost") is True
+    assert pair_routes._host_is_loopback("127.0.0.1") is True
+    assert pair_routes._host_is_loopback("127.0.0.1:8080") is True
+    assert pair_routes._host_is_loopback("::1") is True
+    assert pair_routes._host_is_loopback("192.168.1.3") is False
+    assert pair_routes._host_is_loopback("example.com") is False
+    assert pair_routes._host_is_loopback("") is False
+
+
+def test_has_proxy_headers() -> None:
+    assert pair_routes._has_proxy_headers({"Host": "localhost"}) is False
+    assert pair_routes._has_proxy_headers({"X-Forwarded-For": "1.2.3.4"}) is True
+    assert pair_routes._has_proxy_headers({"Tailscale-User-Name": "user"}) is True
+    assert pair_routes._has_proxy_headers({"Via": "1.1 proxy"}) is True
+
+
+@pytest.mark.asyncio
+async def test_pair_route_denies_non_loopback_host(monkeypatch) -> None:
+    """A non-loopback Host header gets a 403."""
+    monkeypatch.setattr(pair_routes, "render_pairing_html", lambda config, ip_override=None: "<html>KEY</html>")
+
+    # Mock request with loopback remote but non-loopback Host header
+    req = _mocked_request("127.0.0.1", headers={"Host": "example.com"})
+
+    response = await pair_routes._pair_route(req)
+    assert response.status == 403
+    assert "KEY" not in response.body.decode()
+
+
+@pytest.mark.asyncio
+async def test_pair_route_denies_proxy_headers(monkeypatch) -> None:
+    """Requests with proxy headers get a 403."""
+    monkeypatch.setattr(pair_routes, "render_pairing_html", lambda config, ip_override=None: "<html>KEY</html>")
+
+    # Mock request with loopback remote and loopback Host, but with proxy headers
+    req = _mocked_request("127.0.0.1", headers={"Host": "localhost", "X-Forwarded-For": "1.2.3.4"})
+
+    response = await pair_routes._pair_route(req)
+    assert response.status == 403
+    assert "KEY" not in response.body.decode()
+
 
 
 @pytest.mark.asyncio
@@ -90,7 +123,7 @@ async def test_pair_route_allows_loopback_mocked_client(monkeypatch) -> None:
     """The loopback allow-path itself is the IP-parse loopback test."""
     monkeypatch.setattr(pair_routes, "render_pairing_html", lambda config, ip_override=None: "<html>ok</html>")
 
-    response = await pair_routes._pair_route(_mocked_request("127.0.0.1"))
+    response = await pair_routes._pair_route(_mocked_request("127.0.0.1", headers={"Host": "localhost"}))
     assert response.status == 200
     assert response.body.decode() == "<html>ok</html>"
 

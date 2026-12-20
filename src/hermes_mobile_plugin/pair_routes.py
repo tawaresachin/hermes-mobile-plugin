@@ -44,6 +44,46 @@ def is_loopback(remote: Any) -> bool:
         return False
 
 
+def _host_is_loopback(host: str) -> bool:
+    """True if host is localhost, 127.0.0.0/8, or [::1]."""
+    if not host:
+        return False
+    # Strip port if present (e.g., "localhost:8080" or "[::1]:8080")
+    if host.startswith("["):
+        # IPv6 with brackets: [::1]:port or [::1]
+        end = host.find("]")
+        if end != -1:
+            host = host[1:end]
+    elif ":" in host:
+        # Could be IPv4:port, hostname:port, or raw IPv6
+        # If it has more than one colon and no brackets, it's likely raw IPv6
+        if host.count(":") == 1:
+            # IPv4:port or hostname:port
+            host, _, _ = host.rpartition(":")
+    if host.lower() == "localhost":
+        return True
+    try:
+        addr = ipaddress.ip_address(host)
+        return addr.is_loopback
+    except ValueError:
+        return False
+
+
+def _has_proxy_headers(headers: dict) -> bool:
+    """True if request carries proxy or tunnel headers."""
+    proxy_headers = [
+        "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto",
+        "X-Real-IP", "CF-Connecting-IP", "True-Client-IP", "Via"
+    ]
+    for h in proxy_headers:
+        if h in headers:
+            return True
+    for h in headers:
+        if h.startswith("Tailscale-User-"):
+            return True
+    return False
+
+
 def _render_pairing_page() -> str:
     """Render the page (config read here, off the event loop)."""
     from .config import load_hermes_config
@@ -55,9 +95,38 @@ async def _pair_route(request: web.Request) -> web.Response:
     # SECURITY: loopback-only. The page embeds the API key, so a LAN caller
     # must never get it. No auth header can be obtained from a LAN client and
     # no path/param can smuggle the key to a remote peer.
-    if not is_loopback(request.remote):
+    # Additional gates: Host header must be loopback, and proxy headers must be absent.
+    remote = request.remote
+    if not is_loopback(remote):
         logger.info(
-            "Pairing page refused: non-loopback caller from %s", request.remote
+            "Pairing page refused: non-loopback caller from %s", remote
+        )
+        return web.Response(
+            text=(
+                "The pairing page is only available on the host machine.\n"
+                "Open it from the computer running the Hermes gateway."
+            ),
+            content_type="text/plain",
+            status=403,
+        )
+
+    host = request.headers.get("Host", "")
+    if not _host_is_loopback(host):
+        logger.info(
+            "Pairing page refused: Host header not loopback (got %s) from %s", host, remote
+        )
+        return web.Response(
+            text=(
+                "The pairing page is only available on the host machine.\n"
+                "Open it from the computer running the Hermes gateway."
+            ),
+            content_type="text/plain",
+            status=403,
+        )
+
+    if _has_proxy_headers(request.headers):
+        logger.info(
+            "Pairing page refused: proxy headers present from %s", remote
         )
         return web.Response(
             text=(
@@ -84,4 +153,4 @@ def register(native_app: web.Application) -> None:
     native_app.router.add_get(PAIR_PATH, _pair_route)
 
 
-__all__ = ["register", "is_loopback"]
+__all__ = ["register", "is_loopback", "_host_is_loopback", "_has_proxy_headers"]
