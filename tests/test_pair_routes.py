@@ -50,6 +50,8 @@ def test_host_is_loopback() -> None:
     assert pair_routes._host_is_loopback("127.0.0.1") is True
     assert pair_routes._host_is_loopback("127.0.0.1:8080") is True
     assert pair_routes._host_is_loopback("::1") is True
+    assert pair_routes._host_is_loopback("[::1]") is True  # bracketed IPv6
+    assert pair_routes._host_is_loopback("[::1]:8080") is True  # bracketed IPv6 with port
     assert pair_routes._host_is_loopback("192.168.1.3") is False
     assert pair_routes._host_is_loopback("example.com") is False
     assert pair_routes._host_is_loopback("") is False
@@ -124,6 +126,16 @@ async def test_pair_route_allows_loopback_mocked_client(monkeypatch) -> None:
     monkeypatch.setattr(pair_routes, "render_pairing_html", lambda config, ip_override=None: "<html>ok</html>")
 
     response = await pair_routes._pair_route(_mocked_request("127.0.0.1", headers={"Host": "localhost"}))
+    assert response.status == 200
+    assert response.body.decode() == "<html>ok</html>"
+
+
+@pytest.mark.asyncio
+async def test_pair_route_allows_bracketed_ipv6_host(monkeypatch) -> None:
+    """Bracketed IPv6 loopback Host header [::1] should be accepted."""
+    monkeypatch.setattr(pair_routes, "render_pairing_html", lambda config, ip_override=None: "<html>ok</html>")
+
+    response = await pair_routes._pair_route(_mocked_request("127.0.0.1", headers={"Host": "[::1]"}))
     assert response.status == 200
     assert response.body.decode() == "<html>ok</html>"
 
