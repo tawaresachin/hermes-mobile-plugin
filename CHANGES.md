@@ -1,6 +1,6 @@
 # Hermes Mobile QR Plugin
 
-## 0.0.47 — M1-M3 security hardening and per-device token pairing
+## 0.0.48 — M1-M3 security hardening and per-device token pairing
 
 **Security fixes:**
 
