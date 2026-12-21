@@ -30,30 +30,30 @@ class TestLoadHermesConfig:
                 "enabled": True
             }
         }
-        
+
         config_file = tmp_path / "config.yaml"
         config_file.write_text(yaml.dump(config_data))
-        
+
         with patch('hermes_mobile_plugin.config.CONFIG_PATH', config_file):
             result = load_hermes_config()
-            
+
         assert result == config_data
         assert result["platforms"]["api_server"]["extra"]["key"] == "test-api-key-12345"
 
     def test_missing_config_file(self, tmp_path):
         """Test loading when config file doesn't exist."""
         config_file = tmp_path / "nonexistent.yaml"
-        
+
         with patch('hermes_mobile_plugin.config.CONFIG_PATH', config_file):
             result = load_hermes_config()
-            
+
         assert result == {}
 
     def test_invalid_yaml(self, tmp_path):
         """Test loading invalid YAML file."""
         config_file = tmp_path / "config.yaml"
         config_file.write_text("invalid: yaml: {{")
-        
+
         with patch('hermes_mobile_plugin.config.CONFIG_PATH', config_file):
             with pytest.raises(ConfigError):
                 load_hermes_config()
@@ -62,10 +62,10 @@ class TestLoadHermesConfig:
         """Test loading empty YAML file."""
         config_file = tmp_path / "config.yaml"
         config_file.write_text("")
-        
+
         with patch('hermes_mobile_plugin.config.CONFIG_PATH', config_file):
             result = load_hermes_config()
-            
+
         assert result == {}
 
     def test_non_mapping_yaml_raises(self, tmp_path):
@@ -97,7 +97,7 @@ class TestValidateConfig:
                 "enabled": True
             }
         }
-        
+
         warnings = validate_config(config)
         assert warnings == []
 
@@ -110,7 +110,7 @@ class TestValidateConfig:
                 }
             }
         }
-        
+
         warnings = validate_config(config)
         assert len(warnings) == 1
         assert "No API key found" in warnings[0]
@@ -126,7 +126,7 @@ class TestValidateConfig:
                 }
             }
         }
-        
+
         warnings = validate_config(config)
         assert len(warnings) == 1
         assert "too short" in warnings[0]
@@ -143,7 +143,7 @@ class TestValidateConfig:
                 }
             }
         }
-        
+
         warnings = validate_config(config)
         assert len(warnings) == 1
         assert "Invalid port" in warnings[0]
@@ -156,8 +156,8 @@ class TestGetPluginConfig:
         """Test getting default plugin configuration."""
         config = {}
         result = get_plugin_config(config)
-        
-        assert result == {"auto_generate": True, "auto_start_supervisor": True}
+
+        assert result == {"auto_generate": True, "auto_start_supervisor": True, "allow_keyless": False}
 
     def test_custom_config(self):
         """Test getting custom plugin configuration."""
@@ -170,7 +170,7 @@ class TestGetPluginConfig:
             }
         }
         result = get_plugin_config(config)
-        
+
         assert result["auto_generate"] is False
         assert result["auto_start_supervisor"] is False
 
@@ -180,3 +180,24 @@ class TestGetPluginConfig:
         config = {"plugins": {"hermes-mobile-qr": {"auto_generate": False}}}
 
         assert get_plugin_config(config)["auto_generate"] is False
+
+    def test_plugin_config_merges_defaults_with_existing_section(self):
+        """Plugin config merges with defaults, allowing explicit allow_keyless override."""
+        # Default includes allow_keyless: False
+        config = {}
+        result = get_plugin_config(config)
+        assert result["allow_keyless"] is False
+
+        # Custom config can override default
+        config = {
+            "plugins": {
+                "hermes-mobile-plugin": {
+                    "auto_generate": False,
+                    "allow_keyless": True
+                }
+            }
+        }
+        result = get_plugin_config(config)
+        assert result["auto_generate"] is False
+        assert result["allow_keyless"] is True
+        assert result["auto_start_supervisor"] is True  # from default

@@ -102,5 +102,12 @@ def get_plugin_config(config: dict) -> dict:
     plugins = config.get("plugins", {})
     # The plugin was renamed in 0.0.34; the old section still applies so a
     # config written before the rename keeps its settings.
-    return (plugins.get(PLUGIN_NAME) or plugins.get(LEGACY_PLUGIN_NAME)
-            or {"auto_generate": True, "auto_start_supervisor": True})
+    stored = plugins.get(PLUGIN_NAME) or plugins.get(LEGACY_PLUGIN_NAME)
+    # M2: Fail-closed auth. Default allow_keyless to False.
+    # Existing configs that lack the new keys still get the defaults (the
+    # current `or {defaults}` form returns the stored dict untouched when one exists).
+    defaults = {"auto_generate": True, "auto_start_supervisor": True, "allow_keyless": False}
+    if stored is None:
+        return defaults
+    # Merge defaults with stored config, stored values take precedence
+    return {**defaults, **stored}
