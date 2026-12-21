@@ -161,3 +161,86 @@ def test_pair_page_renders_current_primary_and_no_dead_address(monkeypatch) -> N
     assert "http://192.168.1.3:8642" in html
     assert "100." not in html
     assert "192.168.1.3" in html
+
+
+# ─── M3 Device Token Route Tests ────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_generate_pair_code_returns_code(monkeypatch) -> None:
+    """Generating a pair code returns a valid code."""
+    # Clear any existing pair codes
+    from hermes_mobile_plugin import device_tokens
+    device_tokens._pair_codes.clear()
+
+    req = mock.Mock()
+    req.query = {}
+
+    response = await pair_routes._generate_pair_code_route(req)
+    assert response.status == 200
+    import json
+    data = json.loads(response.body.decode())
+    assert data["ok"] is True
+    assert "pair_code" in data
+    assert data["ttl_seconds"] == 300
+
+    device_tokens._pair_codes.clear()
+
+
+@pytest.mark.asyncio
+async def test_claim_route_claims_code_and_returns_token(monkeypatch) -> None:
+    """Claiming a valid code returns device token."""
+    from hermes_mobile_plugin import device_tokens
+    device_tokens._pair_codes.clear()
+
+    # Generate a code first
+    code = device_tokens.create_pair_code()
+
+    # Mock request body
+    req = mock.Mock()
+    req.json = mock.AsyncMock(return_value={"pair_code": code, "device_name": "TestPhone"})
+
+    response = await pair_routes._claim_route(req)
+    assert response.status == 200
+    import json
+    data = json.loads(response.body.decode())
+    assert data["ok"] is True
+    assert "device_id" in data
+    assert "device_token" in data
+    assert len(data["device_id"]) == 16
+    assert len(data["device_token"]) > 30
+
+    device_tokens._pair_codes.clear()
+    # Clean up created device file
+    if device_tokens.DEVICES_PATH.exists():
+        device_tokens.DEVICES_PATH.unlink()
+
+
+@pytest.mark.asyncio
+async def test_devices_route_requires_auth(monkeypatch) -> None:
+    """Devices list endpoint requires authentication."""
+    from hermes_mobile_plugin import device_tokens
+    device_tokens._pair_codes.clear()
+
+    # Request without auth header
+    req = mock.Mock()
+    req.headers = {}
+    req.app = {}
+
+    response = await pair_routes._devices_route(req)
+    assert response.status == 401
+
+
+@pytest.mark.asyncio
+async def test_device_revoke_route_requires_auth(monkeypatch) -> None:
+    """Device revoke endpoint requires authentication."""
+    from hermes_mobile_plugin import device_tokens
+    device_tokens._pair_codes.clear()
+
+    req = mock.Mock()
+    req.headers = {}
+    req.app = {}
+    req.match_info = {"device_id": "test1234567890ab"}
+
+    response = await pair_routes._device_revoke_route(req)
+    assert response.status == 401

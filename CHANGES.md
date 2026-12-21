@@ -1,6 +1,6 @@
 # Hermes Mobile QR Plugin
 
-## 0.0.48 — M2 allow_keyless default, proxy bypass and fail-closed auth fixes
+## 0.0.47 — M1-M3 security hardening and per-device token pairing
 
 **Security fixes:**
 
@@ -14,10 +14,30 @@
   This prevents attackers from bypassing the loopback check by spoofing the Host header or adding
   proxy headers, which could steal the gateway API key.
 
+**M3 - Per-device token pairing:**
+
+- New `device_tokens.py` module for secure device token management:
+  - SHA-256 hashed tokens stored in `mobile-devices.json` (mode 0600)
+  - 5-minute TTL for pair codes (single-use, time-limited)
+  - Atomic file writes with proper permissions
+  - `create_pair_code()`, `claim_pair_code()`, `verify_device_token()`, `list_devices()`, `revoke_device()`
+
+- New routes on api_server:
+  - `GET /api/mobile/pair/code` - Generate unauthenticated pair code
+  - `POST /api/mobile/pair` - Claim code, receive device token (unauthenticated)
+  - `GET /api/mobile/devices` - List paired devices (requires auth)
+  - `DELETE /api/mobile/devices/{device_id}` - Revoke device (requires auth)
+
+- Updated `_authorized()` in `auth.py` to support device token authentication:
+  - Device tokens verified first, then falls back to gateway API key
+  - Enables per-device access control for mobile app routes
+
 **Changes:**
 - Updated `get_plugin_config()` in `config.py` to return `allow_keyless: False` by default
 - Updated tests in `test_config.py` to verify default `allow_keyless: False` behavior
 - Added `test_plugin_config_merges_defaults_with_existing_section` test
+- Added 23 tests for device_tokens.py in test_device_tokens.py
+- Added 4 tests for new routes in test_pair_routes.py
 
 ## 0.0.46 — Swarm configuration, installed from the phone
 

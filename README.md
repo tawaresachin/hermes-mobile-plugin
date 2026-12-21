@@ -25,6 +25,7 @@ gateway you already run (default port **8642**).
 | Capability | What it means for you |
 |---|---|
 | **QR pairing** | `install` opens a QR page (URL + API key) in your browser; the app scans it (camera or gallery) and configures + tests the connection itself. |
+| **Device token pairing** | Alternative pairing flow: generate a pair code via the app, submit it to claim a device token. Each device gets its own token for per-device access control. |
 | **Voice on-device** | Speech-to-text (Whisper) and text-to-speech routes on the gateway, so the phone mic/speaker work with zero extra services. |
 | **File transfer** | Upload attachments from the phone, download anything the agent creates — the chat shows real file cards, previewable in-app. |
 | **Context meter** | Live token usage / context window per session, straight from server truth. |
@@ -132,6 +133,10 @@ Mounted on the api_server platform; the mobile app is the client.
 | `POST /api/mobile/kanban/tasks` · `GET /tasks/{id}` · `POST /tasks/{id}/comments` · `POST /tasks/{id}/actions` · `GET /events` | create/track/comment/act on board tasks; `/events` is the notification cursor |
 | `GET /api/system/status` · `POST /api/system/awake` | host status, keep-awake |
 | `POST /api/diag/log` · `GET /api/audio/health` | crash reports, liveness |
+| `GET /api/mobile/pair/code` | generate unauthenticated pair code (5-min TTL) |
+| `POST /api/mobile/pair` | claim pair code, receive device token |
+| `GET /api/mobile/devices` | list paired devices (requires auth) |
+| `DELETE /api/mobile/devices/{device_id}` | revoke a paired device (requires auth) |
 
 ## Cross-platform
 

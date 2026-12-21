@@ -1,8 +1,7 @@
 name: hermes-mobile-plugin
-version: "0.0.47"
+version: "0.0.48"
 description: |
-  QR pairing and voice for the Hermes Mobile app: seeds the gateway API key,
-  allows phone access and adds the STT/TTS/attachment routes.
+  QR pairing and voice for Hermes Mobile app. Seeds gateway API key, adds STT/TTS/attachment routes.
 
 author: Sachin Taware
 license: MIT

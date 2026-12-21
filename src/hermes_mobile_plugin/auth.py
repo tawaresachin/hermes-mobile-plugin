@@ -72,14 +72,54 @@ def _get_allow_keyless(config: Optional[dict] = None) -> bool:
     return bool(config.get("plugins", {}).get("hermes-mobile-plugin", {}).get("allow_keyless", False))
 
 
-def _authorized(request: web.Request) -> bool:
-    """True when the request carries the gateway Bearer key, or when the
-    gateway verifiably has no key.
+def _verify_device_token(token: str) -> bool:
+    """Check if a device token is valid. Used for M3 device-based auth."""
+    from .device_tokens import verify_device_token
 
-    M2: A key that cannot be RESOLVED is not a keyless gateway — fail closed.
-    An empty/`None` expected key denies with 401, unless
-    `plugins.hermes-mobile-plugin.allow_keyless: true` is set in config.
+    device_id = verify_device_token(token)
+    return device_id is not None
+
+
+def _authorized(request: web.Request) -> bool:
+    """True when the request carries an authorized token (API key or device token).
+
+    M2/M3: Supports both gateway API key and per-device tokens.
+    - Gateway API key: Traditional auth for backward compatibility
+    - Device token: M3 per-device auth for mobile app routes
+
+    Returns True if either authentication method is valid.
     """
+    header = request.headers.get("Authorization", "")
+
+    # No Authorization header: check if keyless is allowed (M2)
+    if not header:
+        try:
+            expected = _expected_key(request.app)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("hermes-mobile-plugin: API key unresolved; refusing request: %s", exc)
+            return False
+        if not expected:
+            # Empty key: deny by default, allow only when opt-in is set
+            config = request.app.get("config", {})
+            if _get_allow_keyless(config):
+                logger.debug("hermes-mobile-plugin: keyless gateway allowed by config")
+                return True
+            logger.debug("hermes-mobile-plugin: empty API key; refusing request")
+            return False
+        # Has expected key but no header - deny
+        return False
+
+    if not header.startswith("Bearer "):
+        return False
+
+    token = header[len("Bearer "):].strip()
+
+    # M3: First try device token verification
+    if _verify_device_token(token):
+        logger.debug("hermes-mobile-plugin: device token authorized")
+        return True
+
+    # M2: Fall back to gateway API key
     try:
         expected = _expected_key(request.app)
     except Exception as exc:  # noqa: BLE001 — an unresolved key must never mean "open"
@@ -87,14 +127,17 @@ def _authorized(request: web.Request) -> bool:
         return False
     if not expected:
         # Empty key: deny by default, allow only when opt-in is set
-        if _get_allow_keyless(request.app.get("config", {})):
-            logger.warning("hermes-mobile-plugin: keyless gateway allowed by config")
+        config = request.app.get("config", {})
+        if _get_allow_keyless(config):
+            logger.debug("hermes-mobile-plugin: keyless gateway allowed by config (with token)")
             return True
         logger.debug("hermes-mobile-plugin: empty API key; refusing request")
         return False
-    header = request.headers.get("Authorization", "")
-    if header.startswith("Bearer "):
-        return hmac.compare_digest(header[len("Bearer "):].strip(), expected)
+
+    if hmac.compare_digest(token, expected):
+        logger.debug("hermes-mobile-plugin: API key authorized")
+        return True
+
     return False
 
 
@@ -128,4 +171,11 @@ def require_key(handler: Any) -> Any:
     return _wrapped
 
 
-__all__ = ["require_key", "_authorized", "_unauthorized", "_expected_key", "_get_allow_keyless"]
+__all__ = [
+    "require_key",
+    "_authorized",
+    "_unauthorized",
+    "_expected_key",
+    "_get_allow_keyless",
+    "_verify_device_token",
+]
