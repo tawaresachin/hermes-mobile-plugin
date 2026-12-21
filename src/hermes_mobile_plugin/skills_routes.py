@@ -54,7 +54,8 @@ from typing import Any
 
 from aiohttp import web
 
-from .audio_routes import _json_response, require_key
+from .audio_routes import _json_response
+from .auth import require_key
 
 logger = logging.getLogger(__name__)
 

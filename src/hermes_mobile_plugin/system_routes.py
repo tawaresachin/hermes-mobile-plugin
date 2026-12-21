@@ -34,7 +34,8 @@ from typing import Any, Optional
 
 from aiohttp import web
 
-from .audio_routes import _json_response, _read_json, require_key
+from .audio_routes import _json_response, _read_json
+from .auth import require_key
 from .constants import HERMES_HOME, PLUGIN_VERSION, PROTOCOL_VERSION
 
 logger = logging.getLogger(__name__)

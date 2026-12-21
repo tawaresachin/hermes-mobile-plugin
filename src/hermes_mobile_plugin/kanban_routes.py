@@ -41,8 +41,11 @@ from typing import Any, Optional
 
 from aiohttp import web
 
-from .agent_profiles_routes import require_key_strict
-from .audio_routes import _json_response, _read_json, require_key
+from .audio_routes import _json_response, _read_json
+from .auth import require_key
+
+# Alias for consistency with other routes
+require_key_strict = require_key
 
 logger = logging.getLogger(__name__)
 

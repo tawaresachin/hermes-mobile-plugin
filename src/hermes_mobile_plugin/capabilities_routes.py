@@ -18,7 +18,6 @@ deadline, and exceptions are logged server-side but never echoed to clients.
 from __future__ import annotations
 
 import asyncio
-import functools
 import logging
 import os
 import re
@@ -29,7 +28,8 @@ from urllib.parse import urlsplit, urlunsplit
 import yaml
 from aiohttp import web
 
-from .audio_routes import _json_response, _unauthorized, require_key
+from .audio_routes import _json_response, _unauthorized
+from .auth import require_key
 from .constants import HERMES_HOME
 
 logger = logging.getLogger(__name__)
@@ -40,24 +40,8 @@ _CONFIG_NAMES = ("config.yaml", "config.yml")
 _MCP_KEYS = ("mcpServers", "mcp_servers", "mcp")
 _PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
-
-def require_key_strict(handler: Any) -> Any:
-    """Sensitive capability routes: 401 when the gateway key cannot be resolved."""
-    base = require_key(handler)
-
-    @functools.wraps(handler)
-    async def wrapped(request: web.Request) -> web.Response:
-        from .audio_routes import _expected_key
-
-        try:
-            if not _expected_key(request.app):
-                return _unauthorized()
-        except Exception as exc:  # noqa: BLE001 - unresolved key is never "open"
-            logger.warning("capability route: API key unresolved; refusing: %s", exc)
-            return _unauthorized()
-        return await base(request)
-
-    return wrapped
+# Alias for backward compatibility - now require_key is already strict via auth module
+require_key_strict = require_key
 
 
 async def _in_thread(fn: Any, *args: Any, **kwargs: Any) -> Any:

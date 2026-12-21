@@ -31,7 +31,8 @@ from typing import Optional
 
 from aiohttp import web
 
-from .audio_routes import _json_response, _read_json, require_key
+from .audio_routes import _json_response, _read_json
+from .auth import require_key
 
 logger = logging.getLogger(__name__)
 

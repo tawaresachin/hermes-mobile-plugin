@@ -1,5 +1,27 @@
 # Hermes Mobile QR Plugin
 
+## 0.0.47 — Auth fails closed, proxy bypass security fix for /pair route
+
+**Security fixes:**
+
+- **Proxy bypass fix for /pair route:** The `GET /pair` route now validates the `Host` header to ensure
+  it's a loopback address and detects proxy/tunnel headers (X-Forwarded-*, Tailscale-User-*, etc.).
+  This prevents attackers from bypassing the loopback check by spoofing the Host header or adding
+  proxy headers, which could steal the gateway API key.
+
+- **Auth fails closed:** All gated routes now deny requests when the gateway key cannot be resolved
+  or is empty. Previously, `_expected_key` could return `None` on a cold start (failed config read),
+  leaving routes unauthenticated while the rest of the gateway enforced Bearer auth. The centralized
+  `auth.py` module implements fail-closed behavior: an unresolved key denies with 401, and an
+  empty key denies unless `plugins.hermes-mobile-plugin.allow_keyless: true` is explicitly set.
+
+Changes:
+- Created `auth.py` with centralized authentication: `require_key`, `_authorized`, `_unauthorized`,
+  `_expected_key`, `_get_allow_keyless`
+- Updated all gated routes to use `require_key` decorator from `auth.py`
+- Updated tests in `test_security.py` for fail-closed behavior and `allow_keyless` opt-in
+- Added `require_key_strict` alias in `audio_routes.py` for backward compatibility
+
 ## 0.0.46 — Swarm configuration, installed from the phone
 
 The chat app's per-session Swarm toggle orchestrates a real Kanban Swarm v1

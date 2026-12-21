@@ -15,7 +15,11 @@ from typing import Any
 from aiohttp import web
 
 from .audio_routes import _json_response
-from .capabilities_routes import _profile_root, _request_profile, require_key_strict
+from .auth import require_key
+from .capabilities_routes import _profile_root, _request_profile
+
+# Alias for consistency with other routes
+require_key_strict = require_key
 
 logger = logging.getLogger(__name__)
 

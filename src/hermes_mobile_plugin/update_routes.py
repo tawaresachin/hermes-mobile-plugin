@@ -27,7 +27,8 @@ from typing import Any, Dict, Optional, Tuple
 
 from aiohttp import web
 
-from .audio_routes import _json_response, require_key
+from .audio_routes import _json_response
+from .auth import require_key
 from .constants import HERMES_HOME
 
 logger = logging.getLogger(__name__)

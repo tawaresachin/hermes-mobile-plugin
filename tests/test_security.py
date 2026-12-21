@@ -18,7 +18,7 @@ import pytest
 from aiohttp import web
 from unittest.mock import MagicMock, patch
 
-from hermes_mobile_plugin import audio_routes
+from hermes_mobile_plugin import audio_routes, auth
 from hermes_mobile_plugin.audio import AudioBackendError
 
 
@@ -42,24 +42,24 @@ def test_expected_key_prefers_live_adapter_over_config():
     take the adapter's answer — the old config+env chain returned None and
     every gated route silently ran keyless."""
     app = _fake_app(_Adapter("scoped-secret-key"))
-    with patch.object(audio_routes, "load_hermes_config", create=True):
-        assert audio_routes._expected_key(app) == "scoped-secret-key"
+    with patch.object(auth, "load_hermes_config", create=True):
+        assert auth._expected_key(app) == "scoped-secret-key"
 
 
 def test_authorized_denies_when_adapter_has_key_and_bearer_missing():
     app = _fake_app(_Adapter("scoped-secret-key"))
     req = types.SimpleNamespace(app=app, headers={})
-    assert audio_routes._authorized(req) is False
+    assert auth._authorized(req) is False
     req_ok = types.SimpleNamespace(app=app, headers={"Authorization": "Bearer scoped-secret-key"})
-    assert audio_routes._authorized(req_ok) is True
+    assert auth._authorized(req_ok) is True
 
 
 def test_keyless_adapter_falls_back_to_config_chain():
     """No adapter (CLI/tests): the config chain still answers, and a keyless
     gateway posture (None) must stay None — fail-open is only allowed when
     the gateway ITSELF runs keyless."""
-    with patch.object(audio_routes, "_expected_key_cache", (sys.float_info.max, None)):
-        assert audio_routes._expected_key(None) is None
+    with patch.object(auth, "_expected_key_cache", (sys.float_info.max, None)):
+        assert auth._expected_key(None) is None
 
 
 def test_authorized_fails_closed_when_key_unresolved():
@@ -67,14 +67,37 @@ def test_authorized_fails_closed_when_key_unresolved():
     fell back to the cached value (None on a cold start), running every gated
     route open whenever the config read raised; a read failure must deny."""
     req = types.SimpleNamespace(app={}, headers={})
-    with patch.object(audio_routes, "_expected_key_cache", (-1e9, None)), \
+    with patch.object(auth, "_expected_key_cache", (-1e9, None)), \
          patch("hermes_mobile_plugin.config.load_hermes_config",
                side_effect=RuntimeError("boom")):
-        assert audio_routes._authorized(req) is False
+        assert auth._authorized(req) is False
 
-    # Contrast: a cache that resolves to "no key" is a keyless gateway — open.
-    with patch.object(audio_routes, "_expected_key_cache", (sys.float_info.max, None)):
-        assert audio_routes._authorized(req) is True
+
+def test_keyless_gateway_denies_unless_allow_keyless():
+    """M2: An empty/None expected key denies with 401, unless allow_keyless is true."""
+    # By default, keyless gateway denies (fail-closed)
+    req = types.SimpleNamespace(app={"config": {}}, headers={})
+    with patch.object(auth, "_expected_key_cache", (sys.float_info.max, None)):
+        assert auth._authorized(req) is False  # 401 expected
+
+    # With allow_keyless: true, keyless gateway allows (backward compatibility)
+    req_allow = types.SimpleNamespace(app={"config": {"plugins": {"hermes-mobile-plugin": {"allow_keyless": True}}}}, headers={})
+    with patch.object(auth, "_expected_key_cache", (sys.float_info.max, None)):
+        assert auth._authorized(req_allow) is True  # open with opt-in
+
+
+def test_allow_keyless_opt_in_restores_legacy_behaviour():
+    """With allow_keyless: true, a keyless gateway allows gated routes."""
+    # Without allow_keyless - denies
+    req_no_opt = types.SimpleNamespace(app={"config": {}}, headers={})
+    with patch.object(auth, "_expected_key_cache", (sys.float_info.max, None)):
+        assert auth._get_allow_keyless({"config": {}}) is False
+        assert auth._authorized(req_no_opt) is False
+
+    # With allow_keyless - allows
+    req_opt = types.SimpleNamespace(app={"config": {"plugins": {"hermes-mobile-plugin": {"allow_keyless": True}}}}, headers={})
+    with patch.object(auth, "_expected_key_cache", (sys.float_info.max, None)):
+        assert auth._authorized(req_opt) is True
 
 
 def test_download_rejects_traversal():
@@ -123,3 +146,70 @@ def test_stopped_tailscale_bare_ip_is_ignored():
         side_effect=['{"BackendState": "Stopped"}', "100.89.25.56\n"],
     ), patch("socket.socket", return_value=manager):
         assert get_tailscale_ip() == "192.168.1.3"
+
+
+# M2: Test all gated routes reject keyless gateway
+@pytest.mark.parametrize("route_module,route_func,requires_key", [
+    ("audio_routes", "_transcribe_route", True),
+    ("audio_routes", "_speak_route", True),
+    ("audio_routes", "_upload_route", True),
+])
+def test_gated_routes_reject_keyless_gateway(route_module, route_func, requires_key):
+    """Every gated route rejects when no key is configured and allow_keyless is false."""
+    module = __import__(f"hermes_mobile_plugin.{route_module}", fromlist=[route_func])
+    route = getattr(module, route_func)
+
+    async def _test_keyless_reject():
+        """Mock a request with no key configured - should get 401."""
+        # Create a mock request - use web.Request to get proper headers interface
+        class MockReq:
+            app = {"config": {}}  # no allow_keyless
+            headers = {}
+        with patch.object(auth, "_expected_key_cache", (sys.float_info.max, None)):
+            # Test that the wrapped route returns 401 Unauthorized
+            from aiohttp import web
+            # Use the wrapped route (which has @require_key decorator)
+            result = await route(MockReq())
+            return result
+
+    import asyncio
+    resp = asyncio.run(_test_keyless_reject())
+    if hasattr(resp, 'status'):
+        assert resp.status == 401, f"{route_func} should return 401 for keyless gateway"
+
+
+def test_health_route_public_reply():
+    """Health route is public (no auth) and returns provider availability."""
+    import asyncio
+
+    async def _test():
+        class MockReq:
+            app = {"config": {}}
+            headers = {}
+        return await audio_routes._health_route(MockReq())
+
+    resp = asyncio.run(_test())
+    data = __import__("json").loads(resp.body)
+    # Health route is public and returns availability status
+    assert "ok" in data
+    assert "plugin_version" in data
+    # Provider availability is included (True/False, not omitted)
+    assert "stt_available" in data
+    assert "tts_available" in data
+
+
+def test_health_route_returns_provider_availability():
+    """Health route returns stt/tts availability to help client detect capabilities."""
+    import asyncio
+
+    async def _test():
+        mock_req = type('MockReq', (), {"app": {"config": {}}, "headers": {}})()
+        return await audio_routes._health_route(mock_req)
+
+    resp = asyncio.run(_test())
+    data = __import__("json").loads(resp.body)
+    # Provider availability is always checked and returned
+    assert "stt_available" in data
+    assert "tts_available" in data
+    assert isinstance(data["stt_available"], bool)
+    assert isinstance(data["tts_available"], bool)

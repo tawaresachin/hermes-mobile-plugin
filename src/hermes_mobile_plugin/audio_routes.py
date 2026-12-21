@@ -48,92 +48,10 @@ _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")  # session ids: api_... / uu
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._\-]{1,128}$")  # filenames (no path separators)
 
 
-# ─── Bearer auth (gateway api_server key) ─────────────────────────────
+from .auth import _authorized, _unauthorized, require_key, _get_allow_keyless
 
-_expected_key_cache: tuple[float, Optional[str]] = (0.0, None)
-_KEY_CACHE_TTL_SECONDS = 60.0
-
-
-def _expected_key(app: Optional[Any] = None) -> Optional[str]:
-    """The Bearer key the gateway itself enforces.
-
-    Live adapter FIRST: api_server resolves its key as config extra.key ->
-    profile-scoped secret -> env (api_server.py `_expected_api_key`, which is
-    also profile-aware under multiplex). The old config+env-only chain
-    missed a scoped key and silently ran every gated route keyless — that
-    fail-open drift is what adapter-first eliminates. The config chain below
-    remains only for standalone use with no adapter mounted (CLI/tests).
-    """
-    if app is not None:
-        adapter = app.get("api_server_adapter")
-        if adapter is not None:
-            return adapter._expected_api_key() or None
-    global _expected_key_cache
-    now = time.monotonic()
-    stamp, value = _expected_key_cache
-    if now - stamp < _KEY_CACHE_TTL_SECONDS:
-        return value
-    from .config import load_hermes_config
-
-    cfg = load_hermes_config()
-    key: Optional[str] = (
-        cfg.get("platforms", {}).get("api_server", {}).get("extra", {}).get("key")
-        or None
-    )
-    if not key:
-        # api_server resolves its own key as extra.key OR $API_SERVER_KEY
-        # (gateway/platforms/api_server.py). Without this fallback a
-        # env-keyed deployment would leave these routes keyless while the
-        # rest of the gateway enforces Bearer auth.
-        key = os.environ.get("API_SERVER_KEY") or None
-    _expected_key_cache = (now, key)
-    return key
-
-
-def _authorized(request: web.Request) -> bool:
-    """True when the request carries the gateway Bearer key, or when the
-    gateway verifiably has no key.
-
-    A key that cannot be RESOLVED is not a keyless gateway — fail closed.
-    """
-    try:
-        expected = _expected_key(request.app)
-    except Exception as exc:  # noqa: BLE001 — an unresolved key must never mean "open"
-        logger.warning("hermes-mobile-plugin: API key unresolved; refusing request: %s", exc)
-        return False
-    if not expected:
-        # Resolved and empty: api_server itself runs keyless on the default
-        # listener, so these routes match its posture rather than inventing
-        # a second auth scheme.
-        return True
-    header = request.headers.get("Authorization", "")
-    if header.startswith("Bearer "):
-        import hmac
-        return hmac.compare_digest(header[len("Bearer "):].strip(), expected)
-    return False
-
-
-def _unauthorized() -> web.Response:
-    return web.json_response(
-        {"ok": False, "error": "unauthorized"},
-        status=401,
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-
-
-def require_key(handler: Any) -> Any:
-    """Guard a route with the gateway Bearer key. /api/audio/health stays
-    open on purpose: the mobile app probes it to decide whether voice is
-    available, before/independently of any session, and it exposes no
-    user data. Everything that costs money or touches disk is gated."""
-
-    @functools.wraps(handler)
-    async def _wrapped(request: web.Request) -> web.Response:
-        if not _authorized(request):
-            return _unauthorized()
-        return await handler(request)
-
-    return _wrapped
+# Backwards compatibility: alias for existing code that imports from audio_routes
+require_key_strict = require_key
 
 
 async def _read_json(request: web.Request) -> dict:

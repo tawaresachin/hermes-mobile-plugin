@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
-import functools
 import json
 import logging
 import os
@@ -38,14 +37,12 @@ import yaml
 from aiohttp import web
 
 from .audio import AudioBackendError
-from .audio_routes import (
-    _expected_key,
-    _json_response,
-    _read_json,
-    _unauthorized,
-    require_key,
-)
+from .audio_routes import _json_response, _read_json, _unauthorized
+from .auth import require_key
 from .constants import HERMES_HOME
+
+# Alias for consistency with other routes
+require_key_strict = require_key
 
 logger = logging.getLogger(__name__)
 
@@ -71,28 +68,6 @@ async def _in_thread(fn: Any, *args: Any, **kwargs: Any) -> Any:
     return await asyncio.wait_for(
         asyncio.to_thread(fn, *args, **kwargs), timeout=_BLOCKING_TIMEOUT_SECONDS
     )
-
-
-def require_key_strict(handler: Any) -> Any:
-    """Sensitive routes: 401 when the gateway key cannot be RESOLVED.
-
-    ``audio_routes.require_key`` already fails closed on an exception, but it
-    treats a resolved empty key as a keyless gateway. Profile state must never
-    be exposed on that drift, so we require a non-empty key first.
-    """
-    base = require_key(handler)
-
-    @functools.wraps(handler)
-    async def wrapped(request: web.Request) -> web.Response:
-        try:
-            if not _expected_key(request.app):
-                return _unauthorized()
-        except Exception as exc:  # noqa: BLE001 - unresolved key is never "open"
-            logger.warning("profile route: API key unresolved; refusing: %s", exc)
-            return _unauthorized()
-        return await base(request)
-
-    return wrapped
 
 
 async def _read_json_object(request: web.Request) -> dict[str, Any]:
