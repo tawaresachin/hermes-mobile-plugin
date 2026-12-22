@@ -502,6 +502,10 @@ async def test_swarm_status_never_writes_config(home, monkeypatch):
     assert (home / "config.yaml").read_bytes() == before
 
 
+@pytest.mark.skipif(
+    not (AGENT_ROOT / "hermes_cli" / "kanban_db.py").is_file(),
+    reason="agent checkout with the kanban kernel is not installed",
+)
 def test_create_worker_profile_clones_the_active_profile():
     """The profile clone is the only call that can really fail in production
     (signature drift, missing credentials). Assert the exact kwargs."""

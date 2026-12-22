@@ -21,6 +21,7 @@ dev = [
     "pytest>=7.0",
     "black",
     "ruff",
+    "python-dotenv>=1.0",  # Required by hermes_cli.config.save_config for tests
 ]
 
 [project.scripts]
