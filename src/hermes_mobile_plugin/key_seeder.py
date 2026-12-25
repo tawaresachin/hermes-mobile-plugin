@@ -140,20 +140,20 @@ def _ensure_config_key_dict(cfg: dict, key: str) -> None:
     _ensure_extra_dict(cfg)["key"] = key
 
 
-def _ensure_config_host_dict(cfg: dict) -> bool:
+def _ensure_config_host_dict(cfg: dict, allow_lan: bool = False) -> bool:
     """Nest platforms.api_server.extra.host unless the user set one.
 
-    Hermes binds the api_server to loopback unless the config says
-    otherwise, so a gateway the phone is told to dial (the QR advertises the
-    LAN/Tailscale address) is otherwise unreachable. Returns True when the
-    host was written, i.e. when config.yaml is dirty.
+    Default is loopback (safe; reachable through an HTTPS tunnel). With
+    ``allow_lan=True`` (install --lan) it writes 0.0.0.0 for plain-HTTP LAN
+    access. An existing host is never changed. Returns True when config.yaml
+    is dirty.
     """
     platforms = cfg.get("platforms")
     api_server = platforms.get("api_server") if isinstance(platforms, dict) else None
     extra = api_server.get("extra") if isinstance(api_server, dict) else None
     if isinstance(extra, dict) and extra.get("host"):
         return False  # explicit user choice, never overridden
-    _ensure_extra_dict(cfg)["host"] = DEFAULT_API_SERVER_HOST
+    _ensure_extra_dict(cfg)["host"] = "0.0.0.0" if allow_lan else DEFAULT_API_SERVER_HOST
     return True
 
 
@@ -208,6 +208,7 @@ def seed_api_key(
     config: dict | None = None,
     config_path: Path | None = None,
     env_path: Path | None = None,
+    allow_lan: bool = False,
 ) -> dict:
     """Seed a strong API key into config.yaml AND the .env file, plus the
     api_server bind host when the user never chose one.
@@ -294,10 +295,19 @@ def seed_api_key(
     # Tailscale), so the api_server must not stay on Hermes' loopback
     # default — seeded for the same reason as the key, and an explicit host
     # the user already set wins.
-    host_written = _ensure_config_host_dict(cfg)
+    host_written = _ensure_config_host_dict(cfg, allow_lan=allow_lan)
     if host_written:
-        reasons.append("allowed phone access: platforms.api_server.extra.host"
-                       f" = {DEFAULT_API_SERVER_HOST}")
+        host = _ensure_extra_dict(cfg)["host"]
+        if host == "127.0.0.1":
+            reasons.append(
+                "bound api_server to 127.0.0.1 (loopback only; use install "
+                "--lan or set public_url for phone access)"
+            )
+        else:
+            reasons.append(
+                f"bound api_server to {host} (LAN access enabled via --lan; "
+                "traffic is unencrypted unless public_url is HTTPS)"
+            )
     if need_config or host_written:
         _save_config_dict(cfg, cfg_path)
 

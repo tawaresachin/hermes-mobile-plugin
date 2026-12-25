@@ -157,7 +157,12 @@ class TestGetPluginConfig:
         config = {}
         result = get_plugin_config(config)
 
-        assert result == {"auto_generate": True, "auto_start_supervisor": True, "allow_keyless": False}
+        assert result == {
+            "auto_generate": True,
+            "auto_start_supervisor": True,
+            "allow_keyless": False,
+            "public_url": None,
+        }
 
     def test_custom_config(self):
         """Test getting custom plugin configuration."""
@@ -201,3 +206,4 @@ class TestGetPluginConfig:
         assert result["auto_generate"] is False
         assert result["allow_keyless"] is True
         assert result["auto_start_supervisor"] is True  # from default
+        assert result["public_url"] is None  # default merged into stored section

@@ -1,8 +1,9 @@
 """QR code generation for Hermes Mobile App connection."""
 
 from html import escape
+import ipaddress
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 import logging
 import webbrowser
 from typing import Optional
@@ -14,7 +15,7 @@ except ImportError:
     qrcode = None
     SvgPathImage = None
 
-from .config import load_hermes_config, validate_config
+from .config import get_plugin_config, load_hermes_config, validate_config
 from .constants import (
     QR_BORDER,
     QR_BOX_SIZE,
@@ -33,6 +34,42 @@ logger = logging.getLogger(__name__)
 class QRConfigError(Exception):
     """Raised when QR configuration is invalid."""
     pass
+
+
+def _is_loopback_host(hostname: str) -> bool:
+    host = (hostname or "").strip().lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _validate_public_url(raw: object) -> str:
+    """Validate plugins.hermes-mobile-plugin.public_url and return it."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise QRConfigError("public_url must be a non-empty URL string")
+    url = raw.strip()
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError as e:
+        raise QRConfigError(f"invalid public_url: {e}") from e
+    scheme = parsed.scheme.lower()
+    if scheme not in ("https", "http"):
+        raise QRConfigError("public_url must use https:// (http:// is allowed only for localhost/loopback)")
+    if scheme == "http" and not _is_loopback_host(parsed.hostname or ""):
+        raise QRConfigError("public_url must use https:// for public hosts (plain http is only allowed for localhost/loopback)")
+    if parsed.username or parsed.password or "@" in parsed.netloc:
+        raise QRConfigError("public_url must not contain a user name or password")
+    if parsed.query or "?" in url or parsed.fragment or "#" in url:
+        raise QRConfigError("public_url must not contain a query string or fragment")
+    if not parsed.hostname:
+        raise QRConfigError("public_url must include a valid host")
+    if port is not None and not (1 <= port <= 65535):
+        raise QRConfigError("public_url port must be between 1 and 65535")
+    return url
 
 
 def build_connection_config(config: dict, ip_override: Optional[str] = None) -> dict:
@@ -65,44 +102,66 @@ def build_connection_config(config: dict, ip_override: Optional[str] = None) -> 
     if not api_key:
         logger.warning("No API key configured - mobile app will fail to authenticate")
 
+    public_url_raw = get_plugin_config(config).get("public_url")
+    public_url = _validate_public_url(public_url_raw) if public_url_raw else None
+
     # Detect IP candidates (or honor an explicit override). One source of
     # truth feeds both the page and the CLI summary — never two detections.
     if ip_override:
         ip = ip_override.strip()
-        candidates = [{"ip": ip, "kind": "manual", "label": "Specified IP"}]
+        detected = [{"ip": ip, "kind": "manual", "label": "Specified IP"}]
         logger.debug("Using overridden IP: %s", ip)
     else:
-        candidates = get_ip_candidates()
-        ip = candidates[0]["ip"]
+        detected = get_ip_candidates()
+        ip = detected[0]["ip"]
 
     warnings: list[str] = []
-    if candidates[0]["kind"] == "loopback":
-        warnings.append(
-            "Only the loopback address (127.0.0.1) was found — this QR works "
-            "on this computer only; a phone cannot connect."
-        )
-    # Detection never advertises a stopped Tailscale IP; an explicit --ip can
-    # still force one, so warn rather than silently hand the phone a dead URL.
-    if ip.startswith(TAILSCALE_IP_PREFIX) and not is_tailscale_running():
-        warnings.append(
-            "Tailscale is stopped — this address may be unreachable until it starts."
-        )
+    if public_url:
+        parsed = urlsplit(public_url)
+        primary = {
+            "ip": parsed.hostname or "",
+            "kind": "public",
+            "label": "Public URL",
+        }
+        candidates = [primary] + detected
+        url = public_url
+    else:
+        primary = detected[0]
+        candidates = detected
+        url = f"http://{ip}:{port}"
+        if primary.get("kind") == "loopback":
+            warnings.append(
+                "Only the loopback address (127.0.0.1) was found — this QR works "
+                "on this computer only; a phone cannot connect. Expose the gateway "
+                "with an HTTPS tunnel (Tailscale Serve or Cloudflare Tunnel) and "
+                "set plugins.hermes-mobile-plugin.public_url."
+            )
+        if ip.startswith(TAILSCALE_IP_PREFIX) and not is_tailscale_running():
+            warnings.append(
+                "Tailscale is stopped — this address may be unreachable until it starts."
+            )
+        if not _is_loopback_host(primary.get("ip", "")) and primary.get("kind") != "loopback":
+            warnings.append(
+                "Traffic is unencrypted over plain HTTP (the API key and chat are "
+                "readable on the network). Prefer Tailscale Serve or Cloudflare "
+                "Tunnel and set public_url to an https:// URL, or use --lan only "
+                "on a trusted network."
+            )
 
     # Read compression preference
     compression_enabled = config.get("compression", {}).get("enabled", True)
 
     return {
-        "url": f"http://{ip}:{port}",
+        "url": url,
         "api_key": api_key,
         "context_compression": compression_enabled,
-        "tailscale_ip": ip,  # legacy field: now the primary candidate
+        "tailscale_ip": ip,  # legacy field: primary detected candidate
         "port": port,
         "candidates": candidates,
-        "primary": candidates[0],
+        "primary": primary,
         "warnings": warnings,
         "version": PLUGIN_VERSION,
     }
-
 
 def generate_qr_svg(
     data: dict, url: Optional[str] = None, pair_code: Optional[str] = None
@@ -383,7 +442,7 @@ def print_connection_details(
     print("=" * 50)
     for index, candidate in enumerate(data["candidates"]):
         role = "Primary" if index == 0 else "Alternate"
-        url = f"http://{candidate['ip']}:{data['port']}"
+        url = data["url"] if index == 0 else f"http://{candidate['ip']}:{data['port']}"
         print(f"{role} ({candidate['label']}): {url}")
     print(f"API Key:     {data['api_key'][:API_KEY_DISPLAY_TRUNCATION]}...")
     print(f"Compression: {'Enabled' if data['context_compression'] else 'Disabled'}")

@@ -106,7 +106,12 @@ def get_plugin_config(config: dict) -> dict:
     # M2: Fail-closed auth. Default allow_keyless to False.
     # Existing configs that lack the new keys still get the defaults (the
     # current `or {defaults}` form returns the stored dict untouched when one exists).
-    defaults = {"auto_generate": True, "auto_start_supervisor": True, "allow_keyless": False}
+    defaults = {
+        "auto_generate": True,
+        "auto_start_supervisor": True,
+        "allow_keyless": False,
+        "public_url": None,
+    }
     if stored is None:
         return defaults
     # Merge defaults with stored config, stored values take precedence

@@ -57,11 +57,9 @@ class TestKeySeeder:
         on_disk = yaml.safe_load(config_path.read_text(encoding="utf-8"))
         assert on_disk["platforms"]["api_server"]["extra"]["key"] == key
         assert on_disk["platforms"]["api_server"]["enabled"] is True
-        # The bind host is seeded too: the phone dials the LAN/Tailscale
-        # address the QR advertises, which a loopback-only api_server cannot
-        # serve (observed live: QR said 192.168.1.10:8642, gateway bound
-        # 127.0.0.1).
-        assert on_disk["platforms"]["api_server"]["extra"]["host"] == "0.0.0.0"
+        # Default bind host is loopback; phones reach it through an HTTPS
+        # tunnel unless install --lan opts into wildcard binding.
+        assert on_disk["platforms"]["api_server"]["extra"]["host"] == "127.0.0.1"
         # .env: single API_SERVER_KEY line with the SAME key (one secret,
         # two targets — they can never disagree)
         env_text = env_path.read_text(encoding="utf-8")
@@ -98,7 +96,7 @@ class TestKeySeeder:
         config_text = config_path.read_text(encoding="utf-8")
         assert strong in config_text
         assert (yaml.safe_load(config_text)["platforms"]["api_server"]["extra"]["host"]
-                == "0.0.0.0")
+                == "127.0.0.1")
         env_lines = env_path.read_text(encoding="utf-8")
         assert f"API_SERVER_KEY={strong}" in env_lines
         assert "# existing stuff" in env_lines  # user content preserved
@@ -126,6 +124,60 @@ class TestKeySeeder:
         assert report["key"] == strong
         on_disk = yaml.safe_load(config_path.read_text(encoding="utf-8"))
         assert on_disk["platforms"]["api_server"]["extra"]["host"] == "127.0.0.1"
+
+    def test_default_bind_host_is_loopback(self, tmp_path, monkeypatch):
+        """A fresh install without --lan binds loopback only."""
+        from hermes_mobile_plugin import key_seeder
+
+        config_path = tmp_path / "config.yaml"
+        env_path = tmp_path / ".env"
+        monkeypatch.setattr(key_seeder, "CONFIG_PATH", config_path)
+        report = key_seeder.seed_api_key(
+            config={"platforms": {"api_server": {"enabled": True}}},
+            env_path=env_path,
+        )
+        assert report["seeded_config"] is True
+        on_disk = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        assert on_disk["platforms"]["api_server"]["extra"]["host"] == "127.0.0.1"
+        assert any("127.0.0.1" in reason for reason in report["reasons"])
+
+    def test_lan_opt_in_seeds_wildcard_host(self, tmp_path, monkeypatch):
+        """install --lan writes 0.0.0.0 and reports the bind decision."""
+        from hermes_mobile_plugin import key_seeder
+
+        config_path = tmp_path / "config.yaml"
+        env_path = tmp_path / ".env"
+        monkeypatch.setattr(key_seeder, "CONFIG_PATH", config_path)
+        report = key_seeder.seed_api_key(
+            config={"platforms": {"api_server": {"enabled": True}}},
+            env_path=env_path,
+            allow_lan=True,
+        )
+        on_disk = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        assert on_disk["platforms"]["api_server"]["extra"]["host"] == "0.0.0.0"
+        assert any("0.0.0.0" in reason for reason in report["reasons"])
+
+    def test_existing_wildcard_host_is_not_changed_on_upgrade(self, tmp_path, monkeypatch):
+        """An existing host: 0.0.0.0 config is never rewritten on upgrade."""
+        from hermes_mobile_plugin import key_seeder
+
+        config_path = tmp_path / "config.yaml"
+        strong = "e" * 64
+        config_path.write_text(
+            yaml.dump({"platforms": {"api_server": {
+                "extra": {"key": strong, "host": "0.0.0.0"}}}}),
+            encoding="utf-8",
+        )
+        env_path = tmp_path / ".env"
+        env_path.write_text(f"API_SERVER_KEY={strong}\n", encoding="utf-8")
+        before = config_path.read_text(encoding="utf-8")
+        monkeypatch.setattr(key_seeder, "CONFIG_PATH", config_path)
+
+        report = key_seeder.seed_api_key(config=None, env_path=env_path)
+
+        assert report["seeded_config"] is False
+        assert config_path.read_text(encoding="utf-8") == before
+        assert yaml.safe_load(before)["platforms"]["api_server"]["extra"]["host"] == "0.0.0.0"
 
     def test_weak_env_key_replaced_by_strong_config_key(self, tmp_path, monkeypatch):
         """Never clobber: when config has the only strong key, it is COPIED
@@ -601,7 +653,7 @@ class TestInstallRestart:
 
         monkeypatch.setattr(cli, "load_hermes_config", lambda: {})
         monkeypatch.setattr(cli, "validate_config", lambda config: [])
-        monkeypatch.setattr(cli, "seed_api_key", lambda config: {
+        monkeypatch.setattr(cli, "seed_api_key", lambda config, allow_lan=False: {
             "seeded_config": seeded, "seeded_env": False, "key": "k" * 32})
         monkeypatch.setattr(cli, "print_seed_report", lambda report: None)
         monkeypatch.setattr(cli, "remove_legacy_install", lambda: False)

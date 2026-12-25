@@ -50,16 +50,39 @@ newer is required (macOS has no `pip` command; use `python3 -m pip`):
 ```bash
 python3 -m pip install git+https://github.com/tawaresachin/hermes-mobile-plugin
 # or from the release page: pip install hermes_mobile_plugin-<ver>-py3-none-any.whl
-hermes-mobile-plugin install   # key + bind host + deploy + enable + runtime env + gateway + QR
+hermes-mobile-plugin install   # key + loopback bind + deploy + enable + runtime env + gateway + QR
+hermes-mobile-plugin install --lan   # opt in to 0.0.0.0 bind for same-Wi-Fi plain HTTP
 hermes plugins list            # must show: hermes-mobile-plugin   enabled
 ```
 
 `install` enables the plugin in Hermes' registry itself (`hermes plugins enable
 hermes-mobile-plugin` — the one command a directory plugin needs, without which every
-`/api/mobile/*` route 404s) and seeds `platforms.api_server.extra.host = 0.0.0.0`,
-because the gateway otherwise binds `127.0.0.1`, an address the phone cannot dial.
-A host you already set is never overridden, so a deliberate loopback install stays
-exactly as you left it.
+`/api/mobile/*` route 404s) and leaves the gateway on its safe loopback bind:
+`platforms.api_server.extra.host = 127.0.0.1`. Reach the phone through an HTTPS tunnel
+(Tailscale Serve or Cloudflare Tunnel); for a trusted same-Wi-Fi plain-HTTP setup run
+`hermes-mobile-plugin install --lan`, which seeds `0.0.0.0` and prints an encryption
+warning. A host you already set is never overridden: existing `host: 0.0.0.0` configs
+stay exactly as you left them on upgrade.
+
+### HTTPS via Tailscale Serve (recommended)
+
+Keep the gateway on `127.0.0.1:8642` and put HTTPS in front of it:
+
+```bash
+tailscale serve https / http://127.0.0.1:8642
+```
+
+Then add the public HTTPS URL to Hermes `config.yaml`:
+
+```yaml
+plugins:
+  hermes-mobile-plugin:
+    public_url: https://<machine>.<tailnet>.ts.net
+```
+
+`hermes-mobile-plugin qr` uses `public_url` as the primary QR URL (validated: HTTPS
+only for public hosts, no credentials/query/fragment) and keeps the LAN/Tailscale
+addresses as alternates. Cloudflare Tunnel works the same way with a public hostname.
 
 The plugin is pure Python — the one wheel runs unchanged on Windows, macOS, Linux and
 Termux (native deps resolve per-OS from PyPI at install time). Not on PyPI; GitHub Releases
@@ -97,7 +120,7 @@ place, and nothing in the user's data is ever clobbered.
 | Step | What it does |
 |---|---|
 | **Validates** config | Surfaces warnings (bad port type, short key) without blocking. |
-| **Seeds the API key** | If `platforms.api_server.extra.key` / `API_SERVER_KEY` in `~/.hermes/.env` are missing or < 16 chars, a `secrets.token_urlsafe(48)` key is generated and written to **both** (config with a `.bak` backup, `.env` line replaced/appended, 0600). A strong existing key is kept; a weak line on one side is replaced with the strong one from the other side. `platforms.api_server.extra.host` is seeded to `0.0.0.0` in the same write — the QR advertises a LAN/Tailscale address, which a loopback-bound gateway cannot serve — and a host the user already set is never overridden. |
+| **Seeds the API key** | If `platforms.api_server.extra.key` / `API_SERVER_KEY` in `~/.hermes/.env` are missing or < 16 chars, a `secrets.token_urlsafe(48)` key is generated and written to **both** (config with a `.bak` backup, `.env` line replaced/appended, 0600). A strong existing key is kept; a weak line on one side is replaced with the strong one from the other side. `platforms.api_server.extra.host` is seeded to `127.0.0.1` in the same write (safe default; use `install --lan` to seed `0.0.0.0` for plain-HTTP LAN access), and a host the user already set is never overridden. |
 | **Deploys** the plugin files | Into the Hermes plugins dir, replacing stale copies. The pre-0.0.34 `plugins/hermes-mobile-qr` install is removed in the same step — Hermes keys a directory plugin by its manifest name, so leaving it would register a second plugin whose routes collide. |
 | **Enables** the plugin | `hermes plugins enable hermes-mobile-plugin`: a deployed directory plugin is inert until then (every `/api/mobile/*` route 404s), and enabling also hot-loads it in the running gateway. If the launcher cannot be found, the install prints that one command instead of failing. |
 | **Installs into the gateway's runtime env** | On hermes-bootstrap hosts (Termux/proot) the gateway runs 3rd-party packages from an isolated venv under `~/.hermes/installs/…/venv`, not the toolchain interpreter — the install detects it (running-gateway pidfile → `/proc/<pid>/exe` → in-process sys.path → newest-mtime scan) and makes it import **this** version: `ensurepip` if needed, `pip uninstall` of any stale installed copy, deps, then a `.pth` to the deployed dir (the same heal `hermes update` runs). "Already has the plugin" is never accepted for an older version. No isolated envs → a one-line notice, install continues. |
@@ -110,7 +133,7 @@ Port precedence everywhere (`status`, watchdog, QR): `platforms.api_server.extra
 ## CLI
 
 ```text
-hermes-mobile-plugin install      # set up + open the QR page
+hermes-mobile-plugin install      # set up + open the QR page (loopback bind; --lan for 0.0.0.0)
 hermes-mobile-plugin qr           # show/regenerate the QR (--no-browser)
 hermes-mobile-plugin status       # supervisor + gateway health
 hermes-mobile-plugin supervisor --start|--stop|—daemon 24/7 watchdog
@@ -133,8 +156,7 @@ Mounted on the api_server platform; the mobile app is the client.
 | `POST /api/mobile/kanban/tasks` · `GET /tasks/{id}` · `POST /tasks/{id}/comments` · `POST /tasks/{id}/actions` · `GET /events` | create/track/comment/act on board tasks; `/events` is the notification cursor |
 | `GET /api/system/status` · `POST /api/system/awake` | host status, keep-awake |
 | `POST /api/diag/log` · `GET /api/audio/health` | crash reports, liveness |
-| `GET /api/mobile/pair/code` | generate unauthenticated pair code (5-min TTL) |
-| `POST /api/mobile/pair` | claim pair code, receive device token |
+| `POST /api/mobile/pair/claim` | claim a one-time pair code (`{code, device_name}`), receive a device token (unauthenticated by design, rate-limited; pair codes are minted only by the loopback `/pair` page) |
 | `GET /api/mobile/devices` | list paired devices (requires auth) |
 | `DELETE /api/mobile/devices/{device_id}` | revoke a paired device (requires auth) |
 
