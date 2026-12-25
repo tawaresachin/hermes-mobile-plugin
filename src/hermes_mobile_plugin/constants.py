@@ -186,9 +186,9 @@ NETWORK_COMMANDS: Final[list[list[str]]] = [
 ]
 
 # Bind host seeded into platforms.api_server.extra.host at install time.
-# Hermes' api_server defaults to loopback, which the phone cannot reach even
-# though the QR advertises the LAN/Tailscale address this plugin detects.
-DEFAULT_API_SERVER_HOST: Final[str] = "0.0.0.0"
+# Loopback by default: reach phones through an HTTPS tunnel (Tailscale Serve /
+# Cloudflare Tunnel) or pass `install --lan` explicitly for plain HTTP on LAN.
+DEFAULT_API_SERVER_HOST: Final[str] = "127.0.0.1"
 
 # QR code configuration
 QR_ERROR_CORRECTION: Final[str] = "ERROR_CORRECT_L"

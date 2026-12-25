@@ -84,7 +84,7 @@ def cmd_install(args: argparse.Namespace) -> int:
     print("🔑 Step 2/6: Ensuring the API key...")
     config_changed = False
     try:
-        report = seed_api_key(config)
+        report = seed_api_key(config, allow_lan=bool(getattr(args, "lan", False)))
         print_seed_report(report)
         # A seeded key/host is invisible to an ALREADY-RUNNING gateway: it
         # must be restarted for the phone to pair (see the post-install step).
@@ -93,6 +93,16 @@ def cmd_install(args: argparse.Namespace) -> int:
     except Exception as e:  # noqa: BLE001 - seeding must never fail the install
         print(f"   ⚠️  API key seeding failed: {e}")
         print("   Continuing anyway...")
+    if getattr(args, "lan", False):
+        from .config import get_plugin_config
+        public_url = (get_plugin_config(config).get("public_url") or "")
+        if not str(public_url).startswith("https://"):
+            print(
+                "   ⚠️  LAN mode (--lan) binds 0.0.0.0 over plain HTTP; the API "
+                "key and chat traffic are unencrypted on the network. For remote "
+                "use, prefer Tailscale Serve / Cloudflare Tunnel with an HTTPS "
+                "public_url."
+            )
     print()
 
     # Step 3: Deploy plugin files into Hermes' plugins directory (the same
@@ -799,6 +809,11 @@ Examples:
     install_parser.add_argument(
         "--ip",
         help="Override IP address in the QR page and connection summary",
+    )
+    install_parser.add_argument(
+        "--lan",
+        action="store_true",
+        help="Bind api_server to 0.0.0.0 for plain-HTTP access on the local network",
     )
 
     # QR command

@@ -116,6 +116,83 @@ class TestBuildConnectionConfig:
         assert "Primary (Specified IP): http://10.0.0.9:8642" in out
 
 
+class TestPublicUrlAndWarnings:
+    """M7 public_url validation and plain-HTTP warning."""
+
+    def test_public_url_becomes_primary_https_url(self):
+        config = _base_config()
+        config["plugins"] = {
+            "hermes-mobile-plugin": {"public_url": "https://hermes.example.ts.net"}
+        }
+        with patch(
+            "hermes_mobile_plugin.qr_generator.get_ip_candidates",
+            return_value=_candidates("192.168.1.3"),
+        ):
+            result = build_connection_config(config)
+        assert result["url"] == "https://hermes.example.ts.net"
+        assert result["primary"]["kind"] == "public"
+        assert result["primary"]["label"] == "Public URL"
+        # LAN/Tailscale detected candidates stay as alternates.
+        assert [c["kind"] for c in result["candidates"]] == ["public", "lan"]
+        assert result["warnings"] == []
+
+    def test_public_url_rejects_plain_http_public_host(self):
+        config = _base_config()
+        config["plugins"] = {
+            "hermes-mobile-plugin": {"public_url": "http://hermes.example.ts.net"}
+        }
+        with patch(
+            "hermes_mobile_plugin.qr_generator.get_ip_candidates",
+            return_value=_candidates("192.168.1.3"),
+        ):
+            with pytest.raises(QRConfigError, match="https"):
+                build_connection_config(config)
+
+    def test_public_url_allows_http_loopback(self):
+        config = _base_config()
+        config["plugins"] = {
+            "hermes-mobile-plugin": {"public_url": "http://127.0.0.1:8642"}
+        }
+        with patch(
+            "hermes_mobile_plugin.qr_generator.get_ip_candidates",
+            return_value=_candidates("192.168.1.3"),
+        ):
+            result = build_connection_config(config)
+        assert result["url"] == "http://127.0.0.1:8642"
+
+    def test_public_url_rejects_credentials_query_and_fragment(self):
+        bad_urls = [
+            "https://user:pass@hermes.example.ts.net",
+            "https://user@hermes.example.ts.net",
+            "https://hermes.example.ts.net?x=1",
+            "https://hermes.example.ts.net#frag",
+            "https://hermes.example.ts.net:notaport",
+            "ftp://hermes.example.ts.net",
+            "https://",
+        ]
+        for url in bad_urls:
+            config = _base_config()
+            config["plugins"] = {"hermes-mobile-plugin": {"public_url": url}}
+            with patch(
+                "hermes_mobile_plugin.qr_generator.get_ip_candidates",
+                return_value=_candidates("192.168.1.3"),
+            ):
+                with pytest.raises(QRConfigError):
+                    build_connection_config(config), url
+
+    def test_lan_http_qr_page_shows_encryption_warning(self):
+        from hermes_mobile_plugin.qr_generator import render_pairing_html
+
+        with patch(
+            "hermes_mobile_plugin.qr_generator.get_ip_candidates",
+            return_value=_candidates("192.168.1.3"),
+        ):
+            html = render_pairing_html(_base_config())
+        assert "unencrypted" in html.lower()
+        assert "Tailscale Serve" in html
+        assert "Cloudflare Tunnel" in html
+
+
 class TestGenerateQRSvg:
     """Tests for generate_qr_svg function."""
 
