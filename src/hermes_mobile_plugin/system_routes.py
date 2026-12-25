@@ -43,6 +43,8 @@ logger = logging.getLogger(__name__)
 _AWAKE_FLAG = HERMES_HOME / "mobile-awake.state"
 _AWAKE_PID = HERMES_HOME / "mobile-awake.pid"
 _DIAG_DIR = HERMES_HOME / "mobile-logs" / "diag"
+_DIAG_DIR_CAP = 10 * 1024 * 1024
+_DIAG_MAX_FILES = 3  # <device>.log, .log.1, .log.2
 
 
 # ── Keep-awake backends (one per host OS) ───────────────────────────────
@@ -431,17 +433,60 @@ async def _diag_route(request: web.Request) -> web.Response:
 
     safe_device = "".join(
         c if c.isalnum() or c in "-_." else "_" for c in str(payload.get("device") or "device")
-    )[:64]
+    )[:64] or "device"
     _DIAG_DIR.mkdir(parents=True, exist_ok=True)
     path = _DIAG_DIR / f"{safe_device}.log"
     header = (
         f"--- diag upload v{payload.get('version', '?')} at "
         f"{time.strftime('%Y-%m-%d %H:%M:%S')} ---\n"
     )
+    content = (header + log).encode("utf-8")
+
+    # Total directory cap: rotate the oldest slot out and check the projected
+    # size BEFORE touching existing files, so a full disk returns 507 without
+    # overwriting evidence.
+    oldest = _DIAG_DIR / f"{safe_device}.log.{_DIAG_MAX_FILES - 1}"
     try:
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(header + log)
+        current_total = sum(
+            f.stat().st_size for f in _DIAG_DIR.iterdir() if f.is_file()
+        )
+        oldest_size = oldest.stat().st_size if oldest.is_file() else 0
     except OSError as exc:
+        return _json_response({"ok": False, "error": str(exc)}, status=500)
+    if current_total - oldest_size + len(content) > _DIAG_DIR_CAP:
+        return _json_response({"ok": False, "error": "diag storage full"}, status=507)
+
+    # Stage the new content in a temp file first; rotation only happens once
+    # the write is safely on disk, and os.replace swaps it in atomically.
+    temp_path = _DIAG_DIR / f".{safe_device}.log.tmp"
+    try:
+        with open(temp_path, "wb") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except OSError as exc:
+        temp_path.unlink(missing_ok=True)
+        return _json_response({"ok": False, "error": str(exc)}, status=500)
+
+    renamed: list[tuple[Path, Path]] = []
+    try:
+        if oldest.exists():
+            oldest.unlink()
+        for index in range(_DIAG_MAX_FILES - 1, 0, -1):
+            src = _DIAG_DIR / (f"{safe_device}.log" if index == 1 else f"{safe_device}.log.{index - 1}")
+            dst = _DIAG_DIR / f"{safe_device}.log.{index}"
+            if src.exists():
+                os.replace(src, dst)
+                renamed.append((src, dst))
+        os.replace(temp_path, path)
+    except OSError as exc:
+        # Roll back any rotation so the previous newest log stays at .log.
+        for src, dst in reversed(renamed):
+            try:
+                os.replace(dst, src)
+            except OSError:
+                pass
+        temp_path.unlink(missing_ok=True)
         return _json_response({"ok": False, "error": str(exc)}, status=500)
     logger.info("mobile diag log stored: %s (%d bytes)", path.name, len(log))
     return _json_response({"ok": True, "path": str(path)})
