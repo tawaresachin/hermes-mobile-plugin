@@ -67,7 +67,7 @@ def test_has_proxy_headers() -> None:
 @pytest.mark.asyncio
 async def test_pair_route_denies_non_loopback_host(monkeypatch) -> None:
     """A non-loopback Host header gets a 403."""
-    monkeypatch.setattr(pair_routes, "render_pairing_html", lambda config, ip_override=None: "<html>KEY</html>")
+    monkeypatch.setattr(pair_routes, "render_pairing_html", lambda config, ip_override=None, pair_code=None: "<html>KEY</html>")
 
     # Mock request with loopback remote but non-loopback Host header
     req = _mocked_request("127.0.0.1", headers={"Host": "example.com"})
@@ -80,7 +80,7 @@ async def test_pair_route_denies_non_loopback_host(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_pair_route_denies_proxy_headers(monkeypatch) -> None:
     """Requests with proxy headers get a 403."""
-    monkeypatch.setattr(pair_routes, "render_pairing_html", lambda config, ip_override=None: "<html>KEY</html>")
+    monkeypatch.setattr(pair_routes, "render_pairing_html", lambda config, ip_override=None, pair_code=None: "<html>KEY</html>")
 
     # Mock request with loopback remote and loopback Host, but with proxy headers
     req = _mocked_request("127.0.0.1", headers={"Host": "localhost", "X-Forwarded-For": "1.2.3.4"})
@@ -95,7 +95,7 @@ async def test_pair_route_denies_proxy_headers(monkeypatch) -> None:
 async def test_pair_route_renders_for_loopback_client(monkeypatch) -> None:
     """Loopback callers get the live page (200, text/html)."""
     html = "<html><body>primary http://192.168.1.3:8642</body></html>"
-    monkeypatch.setattr(pair_routes, "render_pairing_html", lambda config, ip_override=None: html)
+    monkeypatch.setattr(pair_routes, "render_pairing_html", lambda config, ip_override=None, pair_code=None: html)
 
     client = await _client()
     try:
@@ -111,7 +111,7 @@ async def test_pair_route_renders_for_loopback_client(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_pair_route_denies_non_loopback_client(monkeypatch) -> None:
     """A LAN caller gets a short 403 and never the key-bearing page."""
-    monkeypatch.setattr(pair_routes, "render_pairing_html", lambda config, ip_override=None: "<html>KEY</html>")
+    monkeypatch.setattr(pair_routes, "render_pairing_html", lambda config, ip_override=None, pair_code=None: "<html>KEY</html>")
 
     response = await pair_routes._pair_route(_mocked_request("192.168.1.3"))
     assert response.status == 403
@@ -123,7 +123,7 @@ async def test_pair_route_denies_non_loopback_client(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_pair_route_allows_loopback_mocked_client(monkeypatch) -> None:
     """The loopback allow-path itself is the IP-parse loopback test."""
-    monkeypatch.setattr(pair_routes, "render_pairing_html", lambda config, ip_override=None: "<html>ok</html>")
+    monkeypatch.setattr(pair_routes, "render_pairing_html", lambda config, ip_override=None, pair_code=None: "<html>ok</html>")
 
     response = await pair_routes._pair_route(_mocked_request("127.0.0.1", headers={"Host": "localhost"}))
     assert response.status == 200
@@ -133,7 +133,7 @@ async def test_pair_route_allows_loopback_mocked_client(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_pair_route_allows_bracketed_ipv6_host(monkeypatch) -> None:
     """Bracketed IPv6 loopback Host header [::1] should be accepted."""
-    monkeypatch.setattr(pair_routes, "render_pairing_html", lambda config, ip_override=None: "<html>ok</html>")
+    monkeypatch.setattr(pair_routes, "render_pairing_html", lambda config, ip_override=None, pair_code=None: "<html>ok</html>")
 
     response = await pair_routes._pair_route(_mocked_request("127.0.0.1", headers={"Host": "[::1]"}))
     assert response.status == 200
@@ -166,54 +166,175 @@ def test_pair_page_renders_current_primary_and_no_dead_address(monkeypatch) -> N
 # ─── M3 Device Token Route Tests ────────────────────────────────────────
 
 
+def test_pair_page_contains_fresh_pair_code_qr(monkeypatch) -> None:
+    """The live /pair page mints a fresh pair code and puts it in the QR."""
+    from urllib.parse import parse_qs, urlparse
+    from hermes_mobile_plugin import config, device_tokens, qr_generator
+
+    device_tokens._pair_codes.clear()
+    payloads = []
+
+    class FakeQR:
+        version = None
+
+        def __init__(self, **kwargs):
+            pass
+
+        def add_data(self, d):
+            payloads.append(d)
+
+        def make(self, fit=True):
+            pass
+
+        def make_image(self, image_factory=None):
+            class Img:
+                def to_string(self, encoding=None):
+                    return "<svg></svg>"
+            return Img()
+
+    monkeypatch.setattr(qr_generator.qrcode, "QRCode", FakeQR)
+    monkeypatch.setattr(
+        qr_generator,
+        "get_ip_candidates",
+        lambda: [{"ip": "192.168.1.3", "kind": "lan", "label": "Same Wi-Fi"}],
+    )
+    monkeypatch.setattr(qr_generator, "is_tailscale_running", lambda: False)
+    monkeypatch.setattr(
+        config,
+        "load_hermes_config",
+        lambda: {
+            "platforms": {"api_server": {"extra": {"key": "test-api-key-12345", "port": 8642}}},
+            "compression": {"enabled": True},
+        },
+    )
+
+    pair_routes._render_pairing_page()
+    pair_routes._render_pairing_page()
+    assert len(payloads) >= 2
+    first_qs = parse_qs(urlparse(payloads[0]).query)
+    second_qs = parse_qs(urlparse(payloads[1]).query)
+    assert first_qs["key"] == ["test-api-key-12345"]
+    assert first_qs["url"] == ["http://192.168.1.3:8642"]
+    assert "pair" in first_qs
+    assert first_qs["pair"][0] in device_tokens._pair_codes
+    assert second_qs["pair"][0] != first_qs["pair"][0]
+    device_tokens._pair_codes.clear()
+
+
 @pytest.mark.asyncio
-async def test_generate_pair_code_returns_code(monkeypatch) -> None:
-    """Generating a pair code returns a valid code."""
-    # Clear any existing pair codes
-    from hermes_mobile_plugin import device_tokens
-    device_tokens._pair_codes.clear()
+async def test_pair_page_legacy_key_qr_still_works(monkeypatch) -> None:
+    """Existing key-only QR generation remains unchanged without a pair code."""
+    from hermes_mobile_plugin.qr_generator import generate_qr_svg
 
-    req = mock.Mock()
-    req.query = {}
+    captured = {}
 
-    response = await pair_routes._generate_pair_code_route(req)
-    assert response.status == 200
-    import json
-    data = json.loads(response.body.decode())
-    assert data["ok"] is True
-    assert "pair_code" in data
-    assert data["ttl_seconds"] == 300
+    class FakeQR:
+        version = None
 
-    device_tokens._pair_codes.clear()
+        def __init__(self, **kwargs):
+            pass
+
+        def add_data(self, d):
+            captured["payload"] = d
+
+        def make(self, fit=True):
+            pass
+
+        def make_image(self, image_factory=None):
+            class Img:
+                def to_string(self, encoding=None):
+                    return "<svg></svg>"
+            return Img()
+
+    monkeypatch.setattr("hermes_mobile_plugin.qr_generator.qrcode.QRCode", FakeQR)
+    generate_qr_svg({
+        "url": "http://192.168.1.3:8642",
+        "api_key": "legacy-key",
+        "version": "0.0.48",
+    })
+    assert "key=legacy-key" in captured["payload"]
+    assert "pair=" not in captured["payload"]
 
 
 @pytest.mark.asyncio
 async def test_claim_route_claims_code_and_returns_token(monkeypatch) -> None:
-    """Claiming a valid code returns device token."""
+    """Claiming a valid code returns device token, id and name."""
     from hermes_mobile_plugin import device_tokens
     device_tokens._pair_codes.clear()
+    pair_routes._claim_attempts.clear()
 
-    # Generate a code first
     code = device_tokens.create_pair_code()
 
-    # Mock request body
     req = mock.Mock()
-    req.json = mock.AsyncMock(return_value={"pair_code": code, "device_name": "TestPhone"})
+    req.remote = "192.168.1.10"
+    req.json = mock.AsyncMock(return_value={"code": code, "device_name": "TestPhone"})
 
     response = await pair_routes._claim_route(req)
     assert response.status == 200
     import json
     data = json.loads(response.body.decode())
     assert data["ok"] is True
-    assert "device_id" in data
-    assert "device_token" in data
+    assert data["device_name"] == "TestPhone"
     assert len(data["device_id"]) == 16
     assert len(data["device_token"]) > 30
 
+    # Reuse is rejected with 401 and creates no second device.
+    reuse = await pair_routes._claim_route(req)
+    assert reuse.status == 401
+    reuse_data = json.loads(reuse.body.decode())
+    assert reuse_data["ok"] is False
+
     device_tokens._pair_codes.clear()
-    # Clean up created device file
+    pair_routes._claim_attempts.clear()
     if device_tokens.DEVICES_PATH.exists():
         device_tokens.DEVICES_PATH.unlink()
+
+
+@pytest.mark.asyncio
+async def test_claim_route_rejects_unknown_or_expired_code_with_401() -> None:
+    from hermes_mobile_plugin import device_tokens
+    device_tokens._pair_codes.clear()
+    pair_routes._claim_attempts.clear()
+
+    req = mock.Mock()
+    req.remote = "192.168.1.11"
+    req.json = mock.AsyncMock(return_value={"code": "not-a-real-code", "device_name": "Phone"})
+    response = await pair_routes._claim_route(req)
+    assert response.status == 401
+
+    code = device_tokens.create_pair_code(ttl_seconds=0.001)
+    import asyncio
+    await asyncio.sleep(0.01)
+    req.json = mock.AsyncMock(return_value={"code": code, "device_name": "Phone"})
+    response = await pair_routes._claim_route(req)
+    assert response.status == 401
+    pair_routes._claim_attempts.clear()
+
+
+@pytest.mark.asyncio
+async def test_claim_route_is_rate_limited() -> None:
+    from hermes_mobile_plugin import device_tokens
+    device_tokens._pair_codes.clear()
+    pair_routes._claim_attempts.clear()
+
+    req = mock.Mock()
+    req.remote = "192.168.1.12"
+    req.json = mock.AsyncMock(return_value={"code": "bad", "device_name": "Phone"})
+    statuses = [(await pair_routes._claim_route(req)).status for _ in range(12)]
+    assert 429 in statuses
+    assert statuses[0] == 401
+    pair_routes._claim_attempts.clear()
+
+
+@pytest.mark.asyncio
+async def test_pair_code_route_is_not_exposed() -> None:
+    """Pair codes are only minted by the loopback /pair page, not a public route."""
+    app = web.Application()
+    app["api_server_adapter"] = _Adapter()
+    pair_routes.register(app)
+    paths = {(r.method, r.resource.canonical) for r in app.router.routes()}
+    assert ("GET", "/api/mobile/pair/code") not in paths
+    assert ("POST", "/api/mobile/pair/claim") in paths
 
 
 @pytest.mark.asyncio
@@ -222,7 +343,6 @@ async def test_devices_route_requires_auth(monkeypatch) -> None:
     from hermes_mobile_plugin import device_tokens
     device_tokens._pair_codes.clear()
 
-    # Request without auth header
     req = mock.Mock()
     req.headers = {}
     req.app = {}
@@ -244,3 +364,43 @@ async def test_device_revoke_route_requires_auth(monkeypatch) -> None:
 
     response = await pair_routes._device_revoke_route(req)
     assert response.status == 401
+
+
+@pytest.mark.asyncio
+async def test_claim_and_revoke_routes_require_auth_for_device_list(monkeypatch) -> None:
+    """Claim is open by design, but device list/revoke demand a credential."""
+    from hermes_mobile_plugin import device_tokens
+    device_tokens._pair_codes.clear()
+    pair_routes._claim_attempts.clear()
+
+    code = device_tokens.create_pair_code()
+    claim_req = mock.Mock()
+    claim_req.remote = "192.168.1.13"
+    claim_req.json = mock.AsyncMock(return_value={"code": code, "device_name": "Phone"})
+    claim_resp = await pair_routes._claim_route(claim_req)
+    assert claim_resp.status == 200
+    import json
+    device_id = json.loads(claim_resp.body.decode())["device_id"]
+
+    app = web.Application()
+    app["api_server_adapter"] = _Adapter("gateway-key")
+    pair_routes.register(app)
+    from aiohttp.test_utils import TestServer
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        async with client.get("/api/mobile/devices") as resp:
+            assert resp.status == 401
+        async with client.delete(f"/api/mobile/devices/{device_id}") as resp:
+            assert resp.status == 401
+        async with client.get(
+            "/api/mobile/devices", headers={"Authorization": "Bearer gateway-key"}
+        ) as resp:
+            assert resp.status == 200
+            assert any(d["id"] == device_id for d in (await resp.json())["devices"])
+    finally:
+        await client.close()
+        device_tokens._pair_codes.clear()
+        pair_routes._claim_attempts.clear()
+        if device_tokens.DEVICES_PATH.exists():
+            device_tokens.DEVICES_PATH.unlink()

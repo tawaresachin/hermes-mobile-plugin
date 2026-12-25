@@ -23,10 +23,10 @@
   - `create_pair_code()`, `claim_pair_code()`, `verify_device_token()`, `list_devices()`, `revoke_device()`
 
 - New routes on api_server:
-  - `GET /api/mobile/pair/code` - Generate unauthenticated pair code
-  - `POST /api/mobile/pair` - Claim code, receive device token (unauthenticated)
+  - `POST /api/mobile/pair/claim` - Claim a one-time code (`{code, device_name}`) and receive a device token (unauthenticated by design; rate-limited; bad/expired/used code returns 401)
   - `GET /api/mobile/devices` - List paired devices (requires auth)
   - `DELETE /api/mobile/devices/{device_id}` - Revoke device (requires auth)
+  - The one-time pair code is only minted by the loopback-only `GET /pair` page and embedded in its QR as `&pair=` alongside the legacy `key`. No unauthenticated code-mint endpoint is exposed.
 
 - Updated `_authorized()` in `auth.py` to support device token authentication:
   - Device tokens verified first, then falls back to gateway API key

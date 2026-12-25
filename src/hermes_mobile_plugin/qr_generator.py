@@ -104,13 +104,17 @@ def build_connection_config(config: dict, ip_override: Optional[str] = None) -> 
     }
 
 
-def generate_qr_svg(data: dict, url: Optional[str] = None) -> str:
+def generate_qr_svg(
+    data: dict, url: Optional[str] = None, pair_code: Optional[str] = None
+) -> str:
     """Generate SVG QR code from connection data.
 
     Args:
         data: Connection configuration dictionary.
         url: Optional URL to encode (defaults to the data's primary URL). Used
             for the alternate-candidate QR on the same connection page.
+        pair_code: Optional one-time pairing code; appended as ``&pair=``
+            only when supplied, so existing QR payloads stay unchanged.
 
     Returns:
         SVG string of QR code.
@@ -132,6 +136,8 @@ def generate_qr_svg(data: dict, url: Optional[str] = None) -> str:
         quote(str(data["api_key"]), safe=""),
         quote(str(data.get("version", "")), safe=""),
     )
+    if pair_code:
+        qr_uri += "&pair={}".format(quote(str(pair_code), safe=""))
 
     qr = qrcode.QRCode(
         version=1,
@@ -265,7 +271,11 @@ def get_html_template(
 </html>"""
 
 
-def render_pairing_html(config: Optional[dict] = None, ip_override: Optional[str] = None) -> str:
+def render_pairing_html(
+    config: Optional[dict] = None,
+    ip_override: Optional[str] = None,
+    pair_code: Optional[str] = None,
+) -> str:
     """Render the pairing page (primary QR + alternate + details) as HTML.
 
     Single source of truth for the page content: the live ``/pair`` route and
@@ -275,6 +285,7 @@ def render_pairing_html(config: Optional[dict] = None, ip_override: Optional[str
     Args:
         config: Hermes configuration dictionary. If None, loads from default path.
         ip_override: Force a specific IP address (e.g. Tailscale IP).
+        pair_code: Optional one-time pairing code embedded in the QR as ``pair=``.
 
     Returns:
         Complete, self-contained HTML document string.
@@ -289,12 +300,14 @@ def render_pairing_html(config: Optional[dict] = None, ip_override: Optional[str
 
     # Generate the primary QR, plus a clearly labelled alternate when the
     # host has a second reachable address (e.g. Wi-Fi + running Tailscale).
-    qr_svg = generate_qr_svg(data)
+    qr_svg = generate_qr_svg(data, pair_code=pair_code)
     alternate_qr_svg = None
     if len(data.get("candidates", [])) > 1:
         alt = data["candidates"][1]
         alternate_qr_svg = generate_qr_svg(
-            data, url=f"http://{alt['ip']}:{data.get('port', 8642)}"
+            data,
+            url=f"http://{alt['ip']}:{data.get('port', 8642)}",
+            pair_code=pair_code,
         )
 
     return get_html_template(qr_svg, data, alternate_qr_svg=alternate_qr_svg)

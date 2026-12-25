@@ -103,6 +103,45 @@ def test_qr_uri_uses_connect_scheme_and_encodes(monkeypatch):
     assert qs["version"] == [PLUGIN_VERSION]
 
 
+def test_qr_uri_with_pair_code_encodes_all_params(monkeypatch):
+    """A supplied pair code adds a percent-encoded &pair= parameter."""
+    captured = {}
+
+    class FakeQR:
+        version = None
+
+        def __init__(self, **kwargs):
+            pass
+
+        def add_data(self, d):
+            captured["payload"] = d
+
+        def make(self, fit=True):
+            pass
+
+        def make_image(self, image_factory=None):
+            class Img:
+                def to_string(self, encoding=None):
+                    return "<svg></svg>"
+            return Img()
+
+    monkeypatch.setattr("hermes_mobile_plugin.qr_generator.qrcode.QRCode", FakeQR)
+    data = {
+        "url": "https://hermes.example.ts.net",
+        "api_key": "key&with=chars",
+        "version": PLUGIN_VERSION,
+    }
+    generate_qr_svg(data, pair_code="pair&code=1")
+    payload = captured["payload"]
+    assert payload.count("&") == 3
+    from urllib.parse import urlparse, parse_qs
+    qs = parse_qs(urlparse(payload).query)
+    assert qs["url"] == ["https://hermes.example.ts.net"]
+    assert qs["key"] == ["key&with=chars"]
+    assert qs["pair"] == ["pair&code=1"]
+    assert qs["version"] == [PLUGIN_VERSION]
+
+
 def test_installed_version_delegates_to_hermes_resolver(monkeypatch):
     """ponytail: _installed_version must use hermes's own version_info,
     never a parallel stamp reader — pin the delegation."""

@@ -14,10 +14,11 @@ Mounted via ``ctx.register_platform_handler("api_server", _wire)`` in
 ``__init__.register(ctx)``.
 
 M3: Per-device token routes:
-- GET /api/mobile/pair/code - Generate a new pair code (unauthenticated)
-- POST /api/mobile/pair - Claim a pair code and receive device token (unauthenticated)
+- POST /api/mobile/pair/claim - Claim a pair code and receive device token (unauthenticated)
 - GET /api/mobile/devices - List paired devices (requires auth)
 - DELETE /api/mobile/devices/{device_id} - Revoke a device (requires auth)
+
+The pairing code is only minted by the loopback-only ``GET /pair`` page.
 """
 
 from __future__ import annotations
@@ -25,6 +26,8 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+import threading
+import time
 from typing import Any, Callable
 
 from aiohttp import web
@@ -35,7 +38,6 @@ from .device_tokens import (
     claim_pair_code,
     list_devices,
     revoke_device,
-    PAIR_CODE_TTL_SECONDS,
 )
 from .qr_generator import QRConfigError, render_pairing_html
 from .auth import _authorized, _unauthorized
@@ -99,10 +101,11 @@ def _has_proxy_headers(headers: dict) -> bool:
 
 
 def _render_pairing_page() -> str:
-    """Render the page (config read here, off the event loop)."""
+    """Render the page with a freshly minted one-time pairing code."""
     from .config import load_hermes_config
 
-    return render_pairing_html(load_hermes_config())
+    pair_code = create_pair_code()
+    return render_pairing_html(load_hermes_config(), pair_code=pair_code)
 
 
 async def _pair_route(request: web.Request) -> web.Response:
@@ -164,33 +167,49 @@ async def _pair_route(request: web.Request) -> web.Response:
 
 # ─── Per-device token routes (M3) ────────────────────────────────────────
 
-PAIR_CODE_PATH = "/api/mobile/pair/code"
-PAIR_CLAIM_PATH = "/api/mobile/pair"
+PAIR_CLAIM_PATH = "/api/mobile/pair/claim"
 DEVICES_PATH = "/api/mobile/devices"
 DEVICE_REVOKE_PATH = "/api/mobile/devices/{device_id}"
 
+# Small per-caller claim rate limit (in-memory, per process).
+_CLAIM_RATE_LIMIT = 10
+_CLAIM_RATE_WINDOW_SECONDS = 60.0
+_claim_attempts: dict[str, list[float]] = {}
+_claim_attempts_lock = threading.Lock()
 
-async def _generate_pair_code_route(request: web.Request) -> web.Response:
-    """GET /api/mobile/pair/code - Generate a new pair code for the mobile app.
 
-    This endpoint is intentionally unauthenticated - the phone calls it before
-    it has a device token. The code is short-lived (5 min TTL) and single-use.
-    """
-    device_name = (request.query.get("name") or "Hermes Device").strip()[:128]
-    code = create_pair_code()
-    logger.info("Generated pair code for device: %s", device_name)
-    return web.json_response({"ok": True, "pair_code": code, "ttl_seconds": PAIR_CODE_TTL_SECONDS})
+def _claim_rate_limited(caller: str) -> bool:
+    now = time.monotonic()
+    cutoff = now - _CLAIM_RATE_WINDOW_SECONDS
+    with _claim_attempts_lock:
+        for key in [k for k, hits in _claim_attempts.items() if not any(t >= cutoff for t in hits)]:
+            del _claim_attempts[key]
+        hits = [t for t in _claim_attempts.get(caller, []) if t >= cutoff]
+        if len(hits) >= _CLAIM_RATE_LIMIT:
+            _claim_attempts[caller] = hits
+            return True
+        hits.append(now)
+        _claim_attempts[caller] = hits
+        return False
 
 
 async def _claim_route(request: web.Request) -> web.Response:
-    """POST /api/mobile/pair - Claim a pairing code and receive device token.
+    """POST /api/mobile/pair/claim - Claim a pairing code and receive device token.
 
-    Request body: {"pair_code": "...", "device_name": "..."}
-    Response: {"ok": True, "device_id": "...", "device_token": "..."}
+    Request body: {"code": "...", "device_name": "..."}
+    Response: {"ok": True, "device_id": "...", "device_token": "...", "device_name": "..."}
 
-    The pair code is single-use and expires after 5 minutes.
-    This endpoint is unauthenticated - the phone calls it before having a token.
+    The pair code is single-use, expires after 5 minutes, and is the
+    credential. This endpoint is unauthenticated by design.
     """
+    remote = getattr(request, "remote", None)
+    caller = remote if isinstance(remote, str) and remote else "unknown"
+    if _claim_rate_limited(caller):
+        return web.json_response(
+            {"ok": False, "error": "Too many pairing attempts; retry later"},
+            status=429,
+        )
+
     try:
         body = await request.json()
     except Exception:
@@ -199,19 +218,26 @@ async def _claim_route(request: web.Request) -> web.Response:
             status=400,
         )
 
-    pair_code = body.get("pair_code", "")
-    if not pair_code or not isinstance(pair_code, str):
+    if not isinstance(body, dict):
         return web.json_response(
-            {"ok": False, "error": "pair_code is required"},
+            {"ok": False, "error": "Invalid JSON body"},
             status=400,
         )
 
-    device_name = body.get("device_name", "Hermes Device").strip()[:128]
+    pair_code = body.get("code", "")
+    if not pair_code or not isinstance(pair_code, str):
+        return web.json_response(
+            {"ok": False, "error": "code is required"},
+            status=400,
+        )
+
+    raw_name = body.get("device_name", "Hermes Device")
+    device_name = (raw_name if isinstance(raw_name, str) else "Hermes Device").strip()[:128] or "Hermes Device"
     success, device_id, device_token_or_error = claim_pair_code(pair_code, device_name)
     if not success:
         return web.json_response(
             {"ok": False, "error": device_token_or_error},
-            status=400,
+            status=401,
         )
 
     logger.info("Device claimed: %s", device_id)
@@ -219,13 +245,14 @@ async def _claim_route(request: web.Request) -> web.Response:
         "ok": True,
         "device_id": device_id,
         "device_token": device_token_or_error,
+        "device_name": device_name,
     })
 
 
 async def _devices_route(request: web.Request) -> web.Response:
     """GET /api/mobile/devices - List all paired devices.
 
-    Requires the gateway API key for authentication.
+    Requires the gateway API key or a paired device token for authentication.
     Response: {"ok": True, "devices": [{"id", "name", "created_at", "last_seen"}, ...]}
 
     Returns device info without exposing tokens or hashes.
@@ -239,7 +266,7 @@ async def _devices_route(request: web.Request) -> web.Response:
 async def _device_revoke_route(request: web.Request) -> web.Response:
     """DELETE /api/mobile/devices/{device_id} - Revoke a paired device.
 
-    Requires the gateway API key for authentication.
+    Requires the gateway API key or a paired device token for authentication.
     Response: {"ok": True} on success, {"ok": False, "error": "..."} on failure.
     """
     if not _authorized(request):
@@ -265,7 +292,6 @@ async def _device_revoke_route(request: web.Request) -> web.Response:
 def register(native_app: web.Application) -> None:
     """Attach the live pairing route to the api_server's native web.Application."""
     native_app.router.add_get(_PAIR_PATH, _pair_route)
-    native_app.router.add_get(PAIR_CODE_PATH, _generate_pair_code_route)
     native_app.router.add_post(PAIR_CLAIM_PATH, _claim_route)
     native_app.router.add_get(DEVICES_PATH, _devices_route)
     native_app.router.add_delete(DEVICE_REVOKE_PATH, _device_revoke_route)
