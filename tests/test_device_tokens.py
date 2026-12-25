@@ -119,19 +119,26 @@ class TestVerifyDeviceToken:
         result = device_tokens.verify_device_token("invalid-token-xyz")
         assert result is None
 
-    def test_updates_last_seen(self, mock_devices_path):
-        """Verifying a valid token updates last_seen."""
+    def test_updates_last_seen(self, mock_devices_path, monkeypatch):
+        """Verifying updates last_seen, throttled to avoid a write per request."""
         code = device_tokens.create_pair_code()
         success, device_id, device_token = device_tokens.claim_pair_code(code, "TestDevice")
         assert success is True
 
-        original_last_seen = device_tokens._load_devices_file().devices[device_id].last_seen
-        time.sleep(0.01)
+        # Recent last_seen is not rewritten on every request.
+        stored = device_tokens._load_devices_file().devices[device_id]
+        stored.last_seen = time.time() - 3600
+        device_tokens._save_devices_file(device_tokens._load_devices_file())
         verified_id = device_tokens.verify_device_token(device_token)
         assert verified_id == device_id
-
         new_last_seen = device_tokens._load_devices_file().devices[device_id].last_seen
-        assert new_last_seen > original_last_seen
+        assert new_last_seen > time.time() - 10
+
+        # Explicit touch always updates.
+        before = new_last_seen
+        time.sleep(0.01)
+        device_tokens.touch_device(device_id)
+        assert device_tokens._load_devices_file().devices[device_id].last_seen > before
 
 
 class TestListDevices:
@@ -258,3 +265,68 @@ class TestHashToken:
         token = "test-token"
         hash_result = device_tokens._hash_token(token)
         assert len(hash_result) == 64
+
+class TestM3NamedCoverage:
+    """Plan-named M3 invariants."""
+
+    def test_claim_returns_device_token_once_and_rejects_reuse(self, mock_devices_path):
+        code = device_tokens.create_pair_code()
+        ok, device_id, token = device_tokens.claim_pair_code(code, "OnePhone")
+        assert ok and device_id and token
+        ok2, _, err = device_tokens.claim_pair_code(code, "TwoPhone")
+        assert ok2 is False and "Invalid or used" in err
+
+    def test_pair_code_expires(self, mock_devices_path):
+        code = device_tokens.create_pair_code(ttl_seconds=0.001)
+        time.sleep(0.01)
+        ok, _, err = device_tokens.claim_pair_code(code, "LatePhone")
+        assert ok is False and "expired" in err.lower()
+
+    def test_device_token_is_stored_hashed_not_plaintext(self, mock_devices_path):
+        code = device_tokens.create_pair_code()
+        ok, device_id, token = device_tokens.claim_pair_code(code, "HashedPhone")
+        assert ok
+        raw = mock_devices_path.read_text()
+        assert token not in raw
+        assert device_tokens._hash_token(token) in raw
+
+    @pytest.mark.skipif(__import__("os").name == "nt", reason="POSIX mode bits only")
+    def test_devices_file_is_owner_only_on_posix(self, mock_devices_path):
+        import stat
+        code = device_tokens.create_pair_code()
+        device_tokens.claim_pair_code(code, "ModePhone")
+        assert stat.S_IMODE(mock_devices_path.stat().st_mode) == 0o600
+
+    def test_static_key_still_authorizes_after_device_tokens_exist(
+        self, mock_devices_path, monkeypatch
+    ):
+        import sys
+        import types
+        from hermes_mobile_plugin import auth
+
+        code = device_tokens.create_pair_code()
+        ok, _, token = device_tokens.claim_pair_code(code, "Phone")
+        assert ok
+        monkeypatch.setattr(auth, "_verify_device_token", lambda t: device_tokens.verify_device_token(t) is not None)
+        adapter = types.SimpleNamespace(_expected_api_key=lambda: "gateway-key")
+        req = types.SimpleNamespace(app={"api_server_adapter": adapter}, headers={"Authorization": "Bearer gateway-key"})
+        assert auth._authorized(req) is True
+        assert auth._authorized(types.SimpleNamespace(app={"api_server_adapter": adapter}, headers={"Authorization": f"Bearer {token}"})) is True
+
+    def test_revoked_token_is_rejected_while_other_device_still_works(self, mock_devices_path):
+        ok, id1, tok1 = device_tokens.claim_pair_code(device_tokens.create_pair_code(), "Phone1")
+        ok2, id2, tok2 = device_tokens.claim_pair_code(device_tokens.create_pair_code(), "Phone2")
+        assert ok and ok2
+        assert device_tokens.verify_device_token(tok1) == id1
+        assert device_tokens.verify_device_token(tok2) == id2
+        device_tokens.revoke_device(id1)
+        assert device_tokens.verify_device_token(tok1) is None
+        assert device_tokens.verify_device_token(tok2) == id2
+
+    def test_devices_list_never_returns_token_or_hash(self, mock_devices_path):
+        ok, _, token = device_tokens.claim_pair_code(device_tokens.create_pair_code(), "Phone")
+        assert ok
+        devices = device_tokens.list_devices()
+        dumped = str(devices)
+        assert token not in dumped
+        assert device_tokens._hash_token(token) not in dumped

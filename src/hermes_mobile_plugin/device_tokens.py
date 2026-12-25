@@ -9,6 +9,7 @@ compare.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -27,6 +28,9 @@ DEVICES_PATH = HERMES_HOME / "mobile-devices.json"
 
 # Pair code settings
 PAIR_CODE_TTL_SECONDS = 300  # 5 minutes
+# Persist last_seen at most once per interval so an authenticated request
+# does not rewrite mobile-devices.json every time.
+_LAST_SEEN_WRITE_INTERVAL_SECONDS = 60.0
 
 # Thread-safe storage for pair codes
 _pair_codes: dict[str, tuple[str, float]] = {}  # code -> (device_name, timestamp)
@@ -115,8 +119,11 @@ def create_pair_code(ttl_seconds: int = PAIR_CODE_TTL_SECONDS) -> str:
     Returns a one-time code that can be claimed exactly once within TTL seconds.
     """
     code = secrets.token_urlsafe(32)  # 43 chars of entropy
+    now = time.monotonic()
     with _pair_codes_lock:
-        _pair_codes[code] = ("", time.monotonic() + ttl_seconds)
+        for stale in [c for c, (_, exp) in _pair_codes.items() if now > exp]:
+            del _pair_codes[stale]
+        _pair_codes[code] = ("", now + ttl_seconds)
     return code
 
 
@@ -125,17 +132,26 @@ def claim_pair_code(code: str, device_name: str) -> tuple[bool, Optional[str], O
 
     Returns (success, device_id, device_token) or (False, None, error_message).
     """
+    if not isinstance(code, str) or not code:
+        return False, None, "Invalid or used pairing code"
+
+    now = time.monotonic()
+    matched_code: Optional[str] = None
+    expired = False
     with _pair_codes_lock:
-        if code not in _pair_codes:
+        for candidate, (_, expiry) in _pair_codes.items():
+            if hmac.compare_digest(candidate, code):
+                matched_code = candidate
+                if now > expiry:
+                    del _pair_codes[candidate]
+                    expired = True
+                break
+        if matched_code is None:
             return False, None, "Invalid or used pairing code"
-
-        stored_name, expiry = _pair_codes[code]
-        if time.monotonic() > expiry:
-            del _pair_codes[code]
+        if expired:
             return False, None, "Pairing code expired"
-
         # Remove the code (single use)
-        del _pair_codes[code]
+        del _pair_codes[matched_code]
 
     # Generate device token and ID
     device_id = hashlib.sha256(f"{device_name}:{time.time()}:{secrets.token_hex(16)}".encode()).hexdigest()[:16]
@@ -162,14 +178,20 @@ def verify_device_token(token: str) -> Optional[str]:
 
     Returns device_id on success, None on failure.
     """
+    if not token:
+        return None
     token_hash = _hash_token(token)
     devices = _load_devices_file()
 
     for device_id, stored_hash in devices.token_hashes.items():
-        if stored_hash == token_hash:
-            # Update last_seen
-            devices.devices[device_id].last_seen = time.time()
-            _save_devices_file(devices)
+        if hmac.compare_digest(stored_hash, token_hash):
+            now = time.time()
+            device = devices.devices.get(device_id)
+            if device is not None and (
+                now - device.last_seen >= _LAST_SEEN_WRITE_INTERVAL_SECONDS
+            ):
+                device.last_seen = now
+                _save_devices_file(devices)
             return device_id
     return None
 
