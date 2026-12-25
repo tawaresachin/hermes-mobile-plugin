@@ -1,6 +1,6 @@
 # Hermes Mobile QR Plugin
 
-## 0.0.48 — M1-M3 security hardening and per-device token pairing
+## 0.0.48 — security hardening, per-device pairing, safe bind and diagnostics
 
 **Security fixes:**
 
@@ -38,6 +38,35 @@
 - Added `test_plugin_config_merges_defaults_with_existing_section` test
 - Added 23 tests for device_tokens.py in test_device_tokens.py
 - Added 4 tests for new routes in test_pair_routes.py
+
+**M7 — Safe gateway bind default and HTTPS/public URL support:**
+
+- `DEFAULT_API_SERVER_HOST` is now `127.0.0.1`. `seed_api_key()` defaults to a loopback bind;
+  `install --lan` opts in to `0.0.0.0` for same-Wi-Fi plain HTTP and prints an encryption warning.
+- An existing `platforms.api_server.extra.host` is never changed on upgrade.
+- New optional `plugins.hermes-mobile-plugin.public_url`: validated (`https://`, or `http://` only
+  for loopback; no credentials/query/fragment), used as the primary QR URL. Without it, a plain-HTTP
+  LAN QR page warns that traffic is unencrypted and suggests Tailscale Serve or Cloudflare Tunnel.
+- `get_plugin_config()` merges defaults with an existing config section, adding `public_url: None`.
+- Recommended secure setup: keep the loopback bind and put Tailscale Serve (or another TLS tunnel)
+  in front of `127.0.0.1:8642`, then set `public_url: https://<machine>.<tailnet>.ts.net`.
+
+**M9 — Official manifest floor and comment-preserving config writes:**
+
+- Both manifests now declare `requires_hermes: ">=0.23.6"` (the field current Hermes reads) and no
+  longer use `hermes_min_version`. The old `0.0.46` value was the plugin's own release lane, not a
+  Hermes version; older Hermes releases that ignored `requires_hermes` never enforced that field.
+- `pyproject.toml` adds `ruamel.yaml>=0.18`. The seeder round-trips `config.yaml` through
+  `ruamel.yaml` so comments and key order survive, writes through a temp file with `fsync` +
+  `os.replace`, and best-effort sets `0600` on POSIX. Without `ruamel.yaml` it falls back to
+  `yaml.safe_dump` (which can drop comments); the one-time `.bak` backup is unchanged.
+
+**M10 — Capped and rotated diagnostic uploads:**
+
+- `/api/diag/log` keeps the 2 MB request limit and sanitized device names, rotates each device's
+  files (`<device>.log` → `.log.1` → `.log.2`, at most three), writes atomically through a temp file,
+  and enforces a 10 MB directory cap, returning HTTP 507 `{"ok": false, "error": "diag storage full"}`
+  when full.
 
 ## 0.0.46 — Swarm configuration, installed from the phone
 
