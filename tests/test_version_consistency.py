@@ -30,3 +30,18 @@ def test_root_bundled_pyproject_versions_agree():
         "the wheel would ship a stale manifest")
     assert py == root, (
         f"pyproject ({py}) diverges from root ({root})")
+
+
+def test_requires_hermes_is_a_real_hermes_floor():
+    """Both manifests declare the official requires_hermes host floor, at
+    least 0.23.6, not the plugin's own release lane."""
+    for rel in ("plugin.yaml", "src/hermes_mobile_plugin/plugin.yaml"):
+        text = (ROOT / rel).read_text()
+        m = re.search(r'^requires_hermes:\s*"?([^"\s]+)"?', text, re.M)
+        assert m, f"{rel} has no requires_hermes"
+        floor = m.group(1)
+        fm = re.match(r'^>=(\d+)\.(\d+)\.(\d+)$', floor)
+        assert fm, f"requires_hermes {floor!r} is not >=X.Y.Z"
+        assert tuple(int(x) for x in fm.groups()) >= (0, 23, 6)
+        assert floor != _yaml_version(text)
+        assert "hermes_min_version" not in text
