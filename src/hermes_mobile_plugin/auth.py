@@ -100,9 +100,16 @@ def _authorized(request: web.Request) -> bool:
             return False
         if not expected:
             # Empty key: deny by default, allow only when opt-in is set
-            config = request.app.get("config", {})
+            config = request.app.get("config") if hasattr(request.app, "get") else None
+            if not config:
+                try:
+                    config = load_hermes_config()
+                except Exception:  # noqa: BLE001
+                    config = {}
             if _get_allow_keyless(config):
-                logger.debug("hermes-mobile-plugin: keyless gateway allowed by config")
+                logger.warning(
+                    "hermes-mobile-plugin: allow_keyless enabled; accepting keyless request"
+                )
                 return True
             logger.debug("hermes-mobile-plugin: empty API key; refusing request")
             return False
@@ -127,9 +134,16 @@ def _authorized(request: web.Request) -> bool:
         return False
     if not expected:
         # Empty key: deny by default, allow only when opt-in is set
-        config = request.app.get("config", {})
+        config = request.app.get("config") if hasattr(request.app, "get") else None
+        if not config:
+            try:
+                config = load_hermes_config()
+            except Exception:  # noqa: BLE001
+                config = {}
         if _get_allow_keyless(config):
-            logger.debug("hermes-mobile-plugin: keyless gateway allowed by config (with token)")
+            logger.warning(
+                "hermes-mobile-plugin: allow_keyless enabled; accepting keyless request"
+            )
             return True
         logger.debug("hermes-mobile-plugin: empty API key; refusing request")
         return False
@@ -171,8 +185,12 @@ def require_key(handler: Any) -> Any:
     return _wrapped
 
 
+require_key_strict = require_key
+
+
 __all__ = [
     "require_key",
+    "require_key_strict",
     "_authorized",
     "_unauthorized",
     "_expected_key",

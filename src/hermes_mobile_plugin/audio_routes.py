@@ -261,14 +261,21 @@ async def _health_route(request: web.Request) -> web.Response:
     """GET /api/audio/health — mobile app uses this to detect availability.
 
     Intentionally unauthenticated: it discloses no user data and the app
-    probes it before/independently of a session. Reports which provider
-    chains actually work so the app can disable unavailable modes instead
-    of failing mid-recording.
+    probes it before/independently of a session. Public callers get only
+    {ok, upload, plugin_version}; provider details are returned only to an
+    authorized caller.
 
     Probing parses config + imports provider modules, so it runs OFF the
     event loop and is cached 60 s — an unauthenticated endpoint must not be
     a remote CPU amplifier for a LAN peer.
     """
+    if not _authorized(request):
+        return _json_response({
+            "ok": True,
+            "upload": True,
+            "plugin_version": PLUGIN_VERSION,
+        })
+
     global _health_cache
     now = time.monotonic()
     stamp, payload = _health_cache

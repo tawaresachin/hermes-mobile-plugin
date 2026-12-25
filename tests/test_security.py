@@ -178,8 +178,8 @@ def test_gated_routes_reject_keyless_gateway(route_module, route_func, requires_
         assert resp.status == 401, f"{route_func} should return 401 for keyless gateway"
 
 
-def test_health_route_public_reply():
-    """Health route is public (no auth) and returns provider availability."""
+def test_health_route_public_reply_has_no_provider_details():
+    """Unauthenticated health callers get only reachability fields."""
     import asyncio
 
     async def _test():
@@ -188,28 +188,42 @@ def test_health_route_public_reply():
             headers = {}
         return await audio_routes._health_route(MockReq())
 
-    resp = asyncio.run(_test())
+    with patch.object(auth, "_expected_key", return_value=None):
+        resp = asyncio.run(_test())
     data = __import__("json").loads(resp.body)
-    # Health route is public and returns availability status
-    assert "ok" in data
+    assert data["ok"] is True
+    assert data["upload"] is True
     assert "plugin_version" in data
-    # Provider availability is included (True/False, not omitted)
-    assert "stt_available" in data
-    assert "tts_available" in data
+    assert "stt_available" not in data
+    assert "tts_available" not in data
+    assert "stt_provider" not in data
+    assert "tts_provider" not in data
 
 
-def test_health_route_returns_provider_availability():
-    """Health route returns stt/tts availability to help client detect capabilities."""
+def test_health_route_with_key_returns_full_reply():
+    """Authenticated health callers still get provider availability."""
     import asyncio
 
-    async def _test():
-        mock_req = type('MockReq', (), {"app": {"config": {}}, "headers": {}})()
-        return await audio_routes._health_route(mock_req)
+    app = _fake_app(_Adapter("test-key"))
+    req = types.SimpleNamespace(
+        app=app, headers={"Authorization": "Bearer test-key"}
+    )
 
-    resp = asyncio.run(_test())
+    resp = asyncio.run(audio_routes._health_route(req))
     data = __import__("json").loads(resp.body)
-    # Provider availability is always checked and returned
     assert "stt_available" in data
     assert "tts_available" in data
     assert isinstance(data["stt_available"], bool)
     assert isinstance(data["tts_available"], bool)
+    assert "stt_provider" in data
+    assert "tts_provider" in data
+
+
+def test_pty_ws_rejects_keyless_gateway():
+    """The WebSocket upgrade path refuses when no key is configured."""
+    from hermes_mobile_plugin import pty_routes
+
+    req = types.SimpleNamespace(app={}, headers={})
+    with patch.object(auth, "_expected_key", return_value=None), \
+         patch.object(auth, "load_hermes_config", return_value={}):
+        assert pty_routes._authorized_ws(req) is False
