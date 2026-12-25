@@ -7,9 +7,10 @@ enable path — the config key alone does not flip the platform on). This
 module generates the key once and writes it to BOTH, idempotently and
 never clobbering user data:
 
-* ``config.yaml`` — load/modify/save with pyyaml; a ``.bak`` backup is
-  written before the first mutation (comments are lost; all user keys
-  survive the round-trip).
+* ``config.yaml`` — load/modify/save; a ``.bak`` backup is written before
+  the first mutation. Comments and key order are preserved when
+  ``ruamel.yaml`` is installed (default dependency); without it the
+  ``yaml.safe_dump`` fallback can drop comments but all user keys survive.
 * ``.env`` — ``API_SERVER_KEY=<key>`` is appended only when no such
   line exists yet.
 
@@ -23,6 +24,7 @@ never die in this step.
 """
 
 import logging
+import os
 import secrets
 from pathlib import Path
 from typing import Final
@@ -103,19 +105,73 @@ def _load_config_dict(config_path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def _apply_plain_into_doc(doc, data: dict) -> None:
+    """Apply plain dict values into a ruamel round-trip mapping in place."""
+    for key, value in data.items():
+        existing = doc.get(key) if hasattr(doc, "get") else None
+        if isinstance(value, dict) and hasattr(existing, "get"):
+            _apply_plain_into_doc(existing, value)
+        else:
+            doc[key] = value
+
+
+def _atomic_write_config(text: str, config_path: Path) -> None:
+    """Write config.yaml via a temp file in the same dir, fsync + replace."""
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = config_path.with_name(config_path.name + ".tmp")
+    try:
+        with open(temp_path, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp_path, config_path)
+        try:
+            os.chmod(config_path, 0o600)
+        except OSError:
+            pass  # best effort on Windows
+    finally:
+        if temp_path.exists():
+            temp_path.unlink(missing_ok=True)
+
+
 def _save_config_dict(data: dict, config_path: Path) -> None:
-    """Round-trip the existing top-level structure back to config.yaml
-    and keep a .bak of what was there. The backup is written ONCE,
-    before the first mutation, so re-runs never clobber it."""
+    """Write config.yaml, preserving comments/key order when ruamel.yaml is
+    available. Falls back to yaml.safe_dump (which can drop comments) when
+    ruamel is not importable or round-trip fails. Keeps a one-time .bak."""
+    import io
     import yaml
     if not isinstance(data, dict):
         data = {}
     backup = config_path.with_name(config_path.name + ".bak")
     if config_path.exists() and not backup.exists():
         backup.write_text(config_path.read_text(encoding="utf-8"), encoding="utf-8")
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(config_path, "w", encoding="utf-8") as f:
-        yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False)
+
+    text = None
+    try:
+        from ruamel.yaml import YAML
+        yaml_rt = YAML()
+        yaml_rt.preserve_quotes = True
+        if config_path.exists():
+            existing_text = config_path.read_text(encoding="utf-8")
+            doc = yaml_rt.load(existing_text)
+            if doc is not None and not hasattr(doc, "items"):
+                doc = None
+            if doc is not None:
+                _apply_plain_into_doc(doc, data)
+            else:
+                doc = data
+        else:
+            doc = data
+        buf = io.StringIO()
+        yaml_rt.dump(doc, buf)
+        text = buf.getvalue()
+    except Exception as e:  # noqa: BLE001 - fall back rather than fail install
+        logger.warning("Comment-preserving YAML write unavailable (%s); using safe_dump", e)
+        text = None
+
+    if text is None:
+        text = yaml.safe_dump(data, default_flow_style=False, sort_keys=False)
+    _atomic_write_config(text, config_path)
 
 
 def _ensure_extra_dict(cfg: dict) -> dict:

@@ -191,3 +191,9 @@ Releases are tagged `v<version>`; `plugin.yaml` is the single source of the vers
 ## License
 
 MIT © 2026 Sachin Taware
+
+
+## Config writes and plugin manifest
+
+- `install` preserves existing `config.yaml` comments and key order when `ruamel.yaml` is installed (it is a default dependency). Without `ruamel.yaml`, the installer falls back to `yaml.safe_dump`, which can drop comments; a one-time `.bak` backup is always written before the first change and the rewritten file is `0600` on POSIX.
+- Both manifests declare `requires_hermes: ">=0.23.6"` as the host floor. `hermes_min_version` is gone; `version` is still the plugin's own release lane.

@@ -179,6 +179,65 @@ class TestKeySeeder:
         assert config_path.read_text(encoding="utf-8") == before
         assert yaml.safe_load(before)["platforms"]["api_server"]["extra"]["host"] == "0.0.0.0"
 
+    def test_config_comments_and_key_order_survive_seed(self, tmp_path, monkeypatch):
+        """Seeding preserves comments and non-alphabetical key order."""
+        from hermes_mobile_plugin import key_seeder
+
+        config_path = tmp_path / "config.yaml"
+        original = (
+            "# Header comment must survive install\n"
+            "zeta: 1  # inline note\n"
+            "alpha:\n"
+            "  keep: yes  # inner comment\n"
+            "platforms:\n"
+            "  api_server:\n"
+            "    enabled: true\n"
+        )
+        config_path.write_text(original, encoding="utf-8")
+        env_path = tmp_path / ".env"
+        monkeypatch.setattr(key_seeder, "CONFIG_PATH", config_path)
+
+        report = key_seeder.seed_api_key(config=None, env_path=env_path)
+
+        text = config_path.read_text(encoding="utf-8")
+        assert report["key"] in text
+        assert "# Header comment must survive install" in text
+        assert "# inline note" in text
+        assert "# inner comment" in text
+        lines = [ln for ln in text.splitlines() if ln and not ln.lstrip().startswith("#")]
+        top_keys = [ln.split(":", 1)[0] for ln in lines if not ln.startswith(" ")]
+        assert top_keys[:3] == ["zeta", "alpha", "platforms"]
+
+    def test_saved_config_is_owner_only_on_posix(self, tmp_path, monkeypatch):
+        """Seeded config.yaml is chmod 0600 on POSIX."""
+        import os
+        from hermes_mobile_plugin import key_seeder
+
+        if os.name == "nt":
+            pytest.skip("POSIX mode bits only")
+        config_path = tmp_path / "config.yaml"
+        monkeypatch.setattr(key_seeder, "CONFIG_PATH", config_path)
+        key_seeder.seed_api_key(config={}, env_path=tmp_path / ".env")
+        assert stat.S_IMODE(config_path.stat().st_mode) == 0o600
+
+    def test_saved_config_falls_back_when_ruamel_is_missing(self, tmp_path, monkeypatch):
+        """Without ruamel.yaml, seeding still writes valid YAML with the key."""
+        import sys
+        from hermes_mobile_plugin import key_seeder
+
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            "# comment\nplatforms:\n  api_server:\n    enabled: true\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setitem(sys.modules, "ruamel.yaml", None)
+        monkeypatch.setattr(key_seeder, "CONFIG_PATH", config_path)
+
+        report = key_seeder.seed_api_key(config=None, env_path=tmp_path / ".env")
+
+        on_disk = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        assert on_disk["platforms"]["api_server"]["extra"]["key"] == report["key"]
+
     def test_weak_env_key_replaced_by_strong_config_key(self, tmp_path, monkeypatch):
         """Never clobber: when config has the only strong key, it is COPIED
         into .env (replacing the weak line) instead of generating a new
