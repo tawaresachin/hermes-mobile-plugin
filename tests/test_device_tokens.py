@@ -277,8 +277,9 @@ class TestM3NamedCoverage:
         assert ok2 is False and "Invalid or used" in err
 
     def test_pair_code_expires(self, mock_devices_path):
-        code = device_tokens.create_pair_code(ttl_seconds=0.001)
-        time.sleep(0.01)
+        # Already-expired TTL: deterministic on every platform (a 1ms TTL +
+        # 10ms sleep races Windows timer resolution).
+        code = device_tokens.create_pair_code(ttl_seconds=-1)
         ok, _, err = device_tokens.claim_pair_code(code, "LatePhone")
         assert ok is False and "expired" in err.lower()
 

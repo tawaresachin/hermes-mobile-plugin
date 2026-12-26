@@ -219,6 +219,7 @@ def test_health_route_with_key_returns_full_reply():
     assert "tts_provider" in data
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="PTY bridge is Unix-only (fcntl/termios)")
 def test_pty_ws_rejects_keyless_gateway():
     """The WebSocket upgrade path refuses when no key is configured."""
     from hermes_mobile_plugin import pty_routes
