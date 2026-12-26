@@ -210,7 +210,12 @@ def cmd_install(args: argparse.Namespace) -> int:
     # An upgrade replaces the very directory the runtime venv imports through
     # its .pth, so the version read AFTER the deploy is already the new one —
     # only the pre-deploy value shows that a running gateway is on old code.
-    deploy_upgraded = bool(deployed_before and deployed_before != PLUGIN_VERSION)
+    # None (nothing deployed before this run — fresh install, or a remove
+    # followed by install) counts too: the running gateway has no copy of
+    # this code at all, and hot-rewiring it onto the frozen api_server
+    # router silently keeps the old (or no) routes — observed live with
+    # kanban routes 404ing after a remove+reinstall reported "healthy".
+    deploy_upgraded = deployed_before != PLUGIN_VERSION
     if gw_running and health_before and not (config_changed or venv_upgraded or deploy_upgraded):
         # Nothing this run wrote: the running gateway is already the truth.
         print(f"🔄 Gateway is healthy (port {port}) and nothing changed — "

@@ -702,9 +702,12 @@ class TestInstallRestart:
     which is how a NameError (`changed`) shipped to users."""
 
     @staticmethod
-    def _patch(monkeypatch, *, seeded, deployed_before=None):
+    def _patch(monkeypatch, *, seeded, deployed_before="__same__"):
         from hermes_mobile_plugin import cli, envdetect
+        from hermes_mobile_plugin.constants import PLUGIN_VERSION
 
+        if deployed_before == "__same__":
+            deployed_before = PLUGIN_VERSION
         killed = []
 
         async def fake_qr(*args, **kwargs):
@@ -778,6 +781,19 @@ class TestInstallRestart:
         assert cli.cmd_install(argparse.Namespace()) == 0
         assert killed == []
         assert "no restart needed" in capsys.readouterr().out
+
+    def test_fresh_deploy_into_running_gateway_restarts_it(self, monkeypatch, capsys):
+        """Nothing deployed before this run (fresh install, or remove +
+        reinstall): the running gateway has none of this code, and hot
+        rewiring onto its frozen router silently keeps the old routes —
+        observed live as kanban routes 404ing after a reinstall that
+        reported the gateway healthy."""
+        from hermes_mobile_plugin import cli
+
+        killed = self._patch(monkeypatch, seeded=False, deployed_before=None)
+
+        assert cli.cmd_install(argparse.Namespace()) == 0
+        assert killed == [4242]
 
     def test_install_opens_the_qr_page(self, monkeypatch, capsys):
         """The pairing code is the point of the run: no hunting for the file."""
