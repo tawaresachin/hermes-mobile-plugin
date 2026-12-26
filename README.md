@@ -8,15 +8,21 @@
 <img src="https://img.shields.io/badge/Python-3.10+-yellow?style=for-the-badge" alt="python">
 </p>
 
+<p align="center">
+  <img src="docs/assets/hero.svg" width="860" alt="Hermes Mobile Plugin — QR pairing, voice, files and updates for Hermes Agent">
+</p>
+
 This plugin is the server side of [Hermes Mobile](https://github.com/tawaresachin/hermes-mobile). It turns your running [Hermes Agent](https://hermes-agent.nousresearch.com) into a phone-ready hub with QR pairing, voice, file transfer, and server controls. It runs on the gateway you already use (default port **8642**), so there is no extra daemon and no cloud relay.
 
 Install Hermes Agent from the official site, then install this one plugin. That is the whole server setup.
 
 ## Demo
 
-[![Plugin install and QR pairing](docs/gifs/demo.gif)](docs/gifs/demo.gif)
+<p align="center">
+  <img src="docs/gifs/demo.gif" width="700" alt="Removing the old plugin and installing the v0.0.49 release into Hermes Agent">
+</p>
 
-*Real recording: the existing plugin (v0.0.43) removed from Hermes Agent, the release v0.0.49 wheel installed fresh, `hermes plugins list` showing it enabled and the gateway healthy. The QR pairing page itself is not shown — it contains the API key.*
+*Screen recording of a real install: old plugin (v0.0.43) removed, release v0.0.49 wheel installed, plugin shown enabled with a healthy gateway. The QR page isn't filmed — it contains the API key.*
 
 ## What it gives you
 
@@ -35,6 +41,8 @@ Install Hermes Agent from the official site, then install this one plugin. That 
 | **Swarm mode** | The app's per-session Swarm toggle needs a worker profile and the gateway dispatcher. `GET /api/mobile/kanban/swarm` reports whether they are ready, and `POST /api/mobile/kanban/swarm/install` creates whatever is missing (safe to run repeatedly). After that, the chat header can run a real Kanban Swarm graph. |
 
 The plugin adds routes and leaves the rest to Hermes Agent. Speech providers, sessions, and models all come from the agent's own setup and API.
+
+<p align="center"><img src="docs/assets/divider.svg" width="900" alt=""></p>
 
 ## Install
 
@@ -160,6 +168,14 @@ Releases use tags like `v<version>`. `plugin.yaml` is the only place the version
 
 - Install preserves comments and key order in `config.yaml` when `ruamel.yaml` is available, which it is by default. Without `ruamel.yaml`, it falls back to `yaml.safe_dump`, which can drop comments. A one-time `.bak` backup is always written before the first change, and the rewritten file is `0600` on POSIX.
 - Both manifests require Hermes `>=0.23.6`. `hermes_min_version` has been removed; `version` is still the plugin's own release version.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| App connects, but `/api/mobile/*` returns 404 | `hermes plugins list` must show `hermes-mobile-plugin` **enabled** — re-run `hermes-mobile-plugin install`. After installing or upgrading, restart the gateway (`hermes gateway restart`): a running gateway keeps serving the plugin version it started with, and hot-rewiring new routes onto it fails silently |
+| Kanban Mode is greyed out in the app | Your Hermes Agent build doesn't expose Kanban yet (the plugin's `/api/mobile/kanban/*` routes return 404). Update Hermes Agent, then restart the gateway |
+| Lost the QR pairing page | `hermes-mobile-plugin qr` regenerates and re-opens it |
 
 ## License
 
