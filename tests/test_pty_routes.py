@@ -8,16 +8,22 @@ here asserts a particular user, host or path string in the product source.
 
 from __future__ import annotations
 
+import sys
+
+import pytest
+
+# The PTY bridge imports fcntl/termios/pty at module load, which only exist on
+# Unix-like platforms. Skip the whole module on Windows before collecting.
+if sys.platform == "win32":
+    pytest.skip("PTY bridge is Unix-only (termios/fcntl)", allow_module_level=True)
+
 import getpass
 import os
 import pty
-import select
 import socket
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -137,27 +143,24 @@ def test_spawned_process_default_dir_is_runtime_home(monkeypatch, tmp_path) -> N
     env = dict(os.environ)
     env.update(pty_routes._clean_child_env())
 
+    out_file = tmp_path / "spawned-cwd.txt"
+    script = tmp_path / "report-cwd.sh"
+    script.write_text(
+        f"#!/bin/sh\n/bin/pwd > '{out_file}'\n", encoding="utf-8"
+    )
+    script.chmod(0o755)
+
     master, slave = pty.openpty()
     proc = None
     try:
         proc = pty_routes._fork_shell(
-            "/bin/pwd", slave, 80, 24, env, pty_routes._hermes_cwd()
+            str(script), slave, 80, 24, env, pty_routes._hermes_cwd()
         )
         os.close(slave)
         slave = -1
-        out = b""
-        while True:
-            ready, _, _ = select.select([master], [], [], 5)
-            if not ready:
-                break
-            try:
-                chunk = os.read(master, 4096)
-            except OSError:
-                break
-            if not chunk:
-                break
-            out += chunk
-        assert str(tmp_path).encode() in out
+        proc.wait(timeout=10)
+        reported = out_file.read_text(encoding="utf-8").strip()
+        assert Path(reported).resolve() == tmp_path.resolve()
     finally:
         if proc is not None and proc.poll() is None:
             proc.kill()
