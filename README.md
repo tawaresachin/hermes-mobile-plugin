@@ -14,7 +14,7 @@
 
 This plugin is the server side of [Hermes Mobile](https://github.com/tawaresachin/hermes-mobile). It turns your running [Hermes Agent](https://hermes-agent.nousresearch.com) into a phone-ready hub with QR pairing, voice, file transfer, and server controls. It runs on the gateway you already use (default port **8642**), so there is no extra daemon and no cloud relay.
 
-Install Hermes Agent from the official site, then install this one plugin. That is the whole server setup.
+Install Hermes Agent from the official site, then install this one plugin. That is the whole server setup. (Commands are under [Install](#install) below.)
 
 ## Demo
 
@@ -110,17 +110,17 @@ The page contains your API key, so it is written owner-only (`0600`). Treat it l
 | **Checks config** | Shows warnings for things like a bad port type or a short key, without blocking the install. |
 | **Creates the API key** | If `platforms.api_server.extra.key` or `API_SERVER_KEY` in `~/.hermes/.env` is missing or shorter than 16 characters, it generates a `secrets.token_urlsafe(48)` key and writes it to both places. The config is backed up as `.bak`, the `.env` line is replaced or appended, and files are `0600`. A strong existing key is kept. If one side has a weak key and the other has a strong one, the weak side is replaced with the strong one. |
 | **Deploys the plugin files** | Copies the plugin into the Hermes plugins directory, replacing old copies. It also removes the pre-0.0.34 `plugins/hermes-mobile-qr` install, since Hermes registers a directory plugin by its manifest name and leaving the old copy would register a second plugin with colliding routes. |
-| **Enables the plugin** | Runs `hermes plugins enable hermes-mobile-plugin`. A deployed directory plugin does nothing until enabled, and every `/api/mobile/*` route returns 404. Enabling also loads it into the running gateway. If the launcher cannot be found, install prints the command to run instead of failing. |
 | **Adds the plugin to the gateway's runtime environment** | On hermes-bootstrap hosts (Termux and proot), the gateway runs third-party packages from an isolated venv under `~/.hermes/installs/…/venv`, not from the toolchain interpreter. Install finds that environment (running gateway pidfile → `/proc/<pid>/exe` → in-process `sys.path` → newest-mtime scan) and makes it import this version: `ensurepip` if needed, `pip uninstall` for any stale copy, dependencies, then a `.pth` pointing at the deployed directory. This is the same fix `hermes update` applies. An older installed version is never treated as good enough. If there is no isolated environment, install says so in one line and continues. |
+| **Enables the plugin** | Runs `hermes plugins enable hermes-mobile-plugin`. A deployed directory plugin does nothing until enabled, and every `/api/mobile/*` route returns 404. If the launcher cannot be found, install prints the command to run instead of failing. |
 | **Generates the QR code** | Uses the current key and the host's real URL and port settings. It opens in your browser at the end unless you pass `--no-browser`; headless hosts skip it. |
-| **Supervises the gateway** | Ensures the 24/7 watchdog exists before any restart. If install changed something (a new key, bind host, or plugin version), it restarts the running gateway so it loads the new code. If nothing changed, the gateway is left alone. Install then waits up to 60 seconds for `/health` on the resolved port and regenerates the QR code. |
+| **Supervises the gateway** | Ensures the 24/7 watchdog exists before any restart. If install changed something (a new key, bind host, a plugin version change, or no previous deploy), it restarts the running gateway so it loads the new code. If nothing changed, the gateway is left alone. Install then waits up to 60 seconds for `/health` on the resolved port and regenerates the QR code. |
 
 Port precedence is the same everywhere (`status`, watchdog, and QR): `platforms.api_server.extra.port`, then `API_SERVER_PORT`, then `8642`.
 
 ## CLI
 
 ```text
-hermes-mobile-plugin install # set up and open the QR page (loopback bind; --lan for 0.0.0.0)
+hermes-mobile-plugin install # set up and open the QR page (loopback bind; --lan for 0.0.0.0, --ip <addr> overrides the QR address, --no-browser to skip opening it)
 hermes-mobile-plugin qr # show or regenerate the QR code (--no-browser)
 hermes-mobile-plugin status # supervisor and gateway health
 hermes-mobile-plugin supervisor # start the 24/7 watchdog (--stop to stop it)
@@ -133,12 +133,17 @@ All routes are mounted on the `api_server` platform and require the Bearer key. 
 | Route | Purpose |
 |---|---|
 | `POST /api/audio/transcribe` · `POST /api/audio/speak` | Speech-to-text and text-to-speech. |
-| `POST /api/audio/upload` · `GET /api/audio/download/{sid}/{name}` | Attachments in both directions. |
+| `POST /api/audio/upload` · `GET /api/audio/download/{sid}/{name}` · `DELETE /api/audio/files/{sid}/{name}` | Attachments in both directions. |
 | `GET /api/mobile/file` | Fetch files the agent created for MEDIA cards. |
 | `GET /api/mobile/commands` · `POST /api/mobile/command/resolve` | Slash-command menu. |
-| `GET /api/mobile/skills` | Installed-skill manifest, used as a fallback in the Settings panel. |
+| `GET /api/mobile/skills` · `PUT /api/mobile/skills/toggle` | Installed-skill manifest (fallback in the Settings panel) and skill toggling. |
+| `GET /api/mobile/pty/info` · `GET /api/mobile/pty/ws` | Terminal: host shell info and the WebSocket carrying the PTY. |
+| `GET/POST /api/mobile/agent-profiles` · `/active` · `/{name}` · `/{name}/soul` | Agent profiles: list/create/rename/delete, switch active, read/write soul files. |
+| `GET /api/mobile/providers` · `POST /validate` · `/{endpoint_id}/activate` | Model providers list, validation, and activation. |
+| `GET /api/mobile/capabilities/all` (+ `/plugins`, `/mcp-servers`, `/projects`, `/skills`) | Everything installed on the agent, for the Settings capabilities panel. |
+| `GET /api/mobile/learning/graph` | Host learning-graph data for the Settings panel. |
 | `GET /api/mobile/context-usage` · `GET /api/mobile/context-window` | Context meter. |
-| `GET /api/mobile/update/check` · `POST /update/apply` · `GET /update/version` | Server self-update. |
+| `GET /api/mobile/update/check` · `POST /api/mobile/update/apply` · `GET /api/mobile/update/version` | Server self-update. |
 | `GET /api/mobile/kanban/board` · `/mode` · `/boards` · `/assignees` | Kanban board state. `PUT /mode` toggles the agent-side Kanban mode. |
 | `POST /api/mobile/kanban/tasks` · `GET /tasks/{id}` · `POST /tasks/{id}/comments` · `POST /tasks/{id}/actions` · `GET /events` | Create, track, comment on, and act on board tasks. `/events` is the notification cursor. |
 | `GET /api/system/status` · `POST /api/system/awake` | Host status and keep-awake. |
