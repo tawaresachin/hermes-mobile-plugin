@@ -53,8 +53,10 @@ Every release includes a pure-Python `py3-none-any` wheel, an sdist, and `SHA256
 Install into the same Python environment your Hermes Agent uses (its venv). You need Python 3.10 or newer. On macOS there is no `pip` command, so use `python3 -m pip`.
 
 ```bash
-python3 -m pip install git+https://github.com/tawaresachin/hermes-mobile-plugin
-# or from the release page: pip install hermes_mobile_plugin-<ver>-py3-none-any.whl
+python3 -m pip install hermes-mobile-plugin
+# or from git / a release wheel:
+# python3 -m pip install git+https://github.com/tawaresachin/hermes-mobile-plugin
+# python3 -m pip install hermes_mobile_plugin-<ver>-py3-none-any.whl
 hermes-mobile-plugin install # key, loopback bind, deploy, enable, runtime env, gateway, QR
 hermes-mobile-plugin install --lan # opt in to 0.0.0.0 for plain-HTTP access on your Wi-Fi
 hermes plugins list # should show: hermes-mobile-plugin enabled
@@ -82,9 +84,9 @@ plugins:
 
 `hermes-mobile-plugin qr` uses `public_url` as the main QR address and keeps the LAN and Tailscale addresses as fallbacks. Public URLs are validated: HTTPS only, and no credentials, query string, or fragment. Cloudflare Tunnel works the same way with a public hostname.
 
-The plugin is pure Python, so the same wheel runs on Windows, macOS, Linux, and Termux. Native dependencies are resolved for each OS from PyPI at install time. It is not on PyPI; GitHub Releases is the release channel, matching how Hermes Agent itself updates from git.
+The plugin is pure Python, so the same wheel runs on Windows, macOS, Linux, and Termux. Native dependencies are resolved for each OS from PyPI at install time. Every release is published both on GitHub Releases (wheel, sdist, and `SHA256SUMS`) and on PyPI.
 
-`install` copies the plugin into the Hermes home your agent actually uses (`~/.hermes` on Linux and Termux, XDG directories on macOS, `%LOCALAPPDATA%\hermes` on Windows) and restarts the gateway. Then install the [Hermes Mobile APK](https://github.com/tawaresachin/hermes-mobile/releases), open **Settings → Connect with QR**, and scan. The QR code contains an address your phone can reach over LAN, Tailscale, or another tunnel.
+`install` copies the plugin into the Hermes home your agent actually uses (`~/.hermes` on Linux and Termux, XDG directories on macOS, `%LOCALAPPDATA%\hermes` on Windows) and restarts the gateway. Then install the [Hermes Mobile APK](https://github.com/tawaresachin/hermes-mobile/releases), open **Settings → QR Code**, and scan. The QR code contains an address your phone can reach over LAN, Tailscale, or another tunnel.
 
 ### Where the QR code lives
 
@@ -106,7 +108,7 @@ The page contains your API key, so it is written owner-only (`0600`). Treat it l
 | Step | What it does |
 |---|---|
 | **Checks config** | Shows warnings for things like a bad port type or a short key, without blocking the install. |
-| **Creates the API key** | If `platforms.api_server.extra.key` or `API_SERVER_KEY` in `~/.hermes/.env` is missing or shorter than 16 characters, it generates a `secrets.token_urlsafe(48)` key and writes it to both places. The config is backed up as `.bak`, the `.env` line is replaced or appended, and files are `0600`. A strong existing key is kept. If one side has a weak key and the other has a strong one, the weak side is replaced with the strong one. The same write sets `platforms.api_server.extra.host` to `127.0.0.1` as a safe default (or `0.0.0.0` with `install --lan`), and a host you already configured is never changed. |
+| **Creates the API key** | If `platforms.api_server.extra.key` or `API_SERVER_KEY` in `~/.hermes/.env` is missing or shorter than 16 characters, it generates a `secrets.token_urlsafe(48)` key and writes it to both places. The config is backed up as `.bak`, the `.env` line is replaced or appended, and files are `0600`. A strong existing key is kept. If one side has a weak key and the other has a strong one, the weak side is replaced with the strong one. |
 | **Deploys the plugin files** | Copies the plugin into the Hermes plugins directory, replacing old copies. It also removes the pre-0.0.34 `plugins/hermes-mobile-qr` install, since Hermes registers a directory plugin by its manifest name and leaving the old copy would register a second plugin with colliding routes. |
 | **Enables the plugin** | Runs `hermes plugins enable hermes-mobile-plugin`. A deployed directory plugin does nothing until enabled, and every `/api/mobile/*` route returns 404. Enabling also loads it into the running gateway. If the launcher cannot be found, install prints the command to run instead of failing. |
 | **Adds the plugin to the gateway's runtime environment** | On hermes-bootstrap hosts (Termux and proot), the gateway runs third-party packages from an isolated venv under `~/.hermes/installs/…/venv`, not from the toolchain interpreter. Install finds that environment (running gateway pidfile → `/proc/<pid>/exe` → in-process `sys.path` → newest-mtime scan) and makes it import this version: `ensurepip` if needed, `pip uninstall` for any stale copy, dependencies, then a `.pth` pointing at the deployed directory. This is the same fix `hermes update` applies. An older installed version is never treated as good enough. If there is no isolated environment, install says so in one line and continues. |
@@ -147,7 +149,7 @@ All routes are mounted on the `api_server` platform and require the Bearer key. 
 
 ## Cross-platform support
 
-The plugin runs wherever Hermes Agent runs: Windows, macOS, Linux, and Termux/Android. It handles process detachment, single-instance locks, launcher lookup (including `hermes.exe`), and keep-awake (termux-wake-lock, caffeine, PowerShell) separately on each platform. Where a mechanism does not exist, it says so rather than pretending it succeeded. 53 tests cover the platform-specific code and the scripted install paths.
+The plugin runs wherever Hermes Agent runs: Windows, macOS, Linux, and Termux/Android. It handles process detachment, single-instance locks, launcher lookup (including `hermes.exe`), and keep-awake (termux-wake-lock, caffeine, PowerShell) separately on each platform. Where a mechanism does not exist, it says so rather than pretending it succeeded. The test suite covers the platform-specific code and the scripted install paths.
 
 **Termux note:** the shell installer skips pip there because it can trigger NDK toolchain builds. Hermes Agent's Termux environment needs to provide `pyyaml`, `qrcode`, and `aiohttp`; the standard agent install does.
 
@@ -157,7 +159,7 @@ The plugin runs wherever Hermes Agent runs: Windows, macOS, Linux, and Termux/An
 git clone https://github.com/tawaresachin/hermes-mobile-plugin.git
 cd hermes-mobile-plugin
 pip install -e ".[dev]"
-PYTHONPATH=src pytest # 53 tests
+PYTHONPATH=src pytest
 ```
 
 CI (`.github/workflows/ci.yml`) runs the suite on Ubuntu, macOS, and Windows on every push. It also does sandboxed end-to-end dry runs of `install.sh` (Linux and macOS, including the Termux path that skips pip) and `install.bat` (Windows, with a fake venv and redirected home). On version tags, CI builds the wheel, checks that the bundled manifest matches the tag, and attaches it to the release.
