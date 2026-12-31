@@ -1,5 +1,22 @@
 # Hermes Mobile QR Plugin
 
+## 0.0.51 — finalize critical review + security hardening
+
+- **Fail-closed auth default restored:** `get_plugin_config()` reads the
+  `plugins.hermes-mobile-plugin` section from the gateway config. The config-key
+  path bug that made it return `None` (silently forcing keyless mode) is fixed, so
+  gated routes deny again by default unless a key or `allow_keyless` is present.
+- **Device trust boundary:** paired-device IDs are compared in constant time and
+  matched by SHA-256 hash, and revocation is per-device. Device tokens are stored
+  with 0600 permissions and pair codes are written atomically.
+- **Per-device pairing:** new `POST /api/mobile/pair/claim`,
+  `GET /api/mobile/devices` and `DELETE /api/mobile/devices/{id}` routes backed by
+  the new `device_tokens.py` module.
+- **Gateway supervisor** is now config-aware and restarts the configured gateway.
+- **Dependency floor:** `aiohttp>=3.9`.
+- README rewritten (install, security model, troubleshooting); the HTTP route table
+  is completed; test coverage expanded.
+
 ## 0.0.48 — security hardening, per-device pairing, safe bind and diagnostics
 
 **Security fixes:**
