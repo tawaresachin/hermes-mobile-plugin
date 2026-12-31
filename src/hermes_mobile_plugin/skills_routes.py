@@ -320,7 +320,7 @@ async def _skills_route(request: web.Request) -> web.Response:
         payload["count"] = len(payload["skills"])
     except Exception as exc:
         logger.exception("mobile skills: enumeration failed")
-        return _json_response({"ok": False, "error": str(exc)}, status=500)
+        return _json_response({"ok": False, "error": "Internal server error"}, status=500)
     _cache = (now + _TTL_S, payload)
     return _json_response(payload)
 
@@ -359,7 +359,7 @@ async def _skills_toggle_route(request: web.Request) -> web.Response:
         await asyncio.to_thread(_apply_toggle, name, enabled)
     except Exception as exc:
         logger.exception("mobile skills: toggle write failed")
-        return _json_response({"ok": False, "error": f"toggle failed: {exc}"}, status=500)
+        return _json_response({"ok": False, "error": "Internal server error"}, status=500)
     _invalidate_cache()
     return _json_response({"ok": True, "name": name, "enabled": enabled})
 

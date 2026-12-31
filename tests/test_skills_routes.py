@@ -188,4 +188,6 @@ async def test_enumeration_failure_reports_500_not_silent_empty(fresh_cache, mon
     assert resp.status == 500
     body = json.loads(resp.body)
     assert body["ok"] is False
-    assert "unreadable" in body["error"]
+    # R2 hardening: 5xx bodies carry a generic message; the real exception is
+    # logged server-side via logger.exception, not echoed to the client.
+    assert body["error"] == "Internal server error"

@@ -18,6 +18,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from hermes_mobile_plugin import kanban_routes
+from hermes_mobile_plugin.auth import API_SERVER_ADAPTER_KEY
 
 AGENT_ROOT = Path.home() / ".hermes" / "hermes-agent"
 KEY = "test-key-123"
@@ -34,7 +35,7 @@ class _App(dict):
 
 def _make_app(key: str = KEY) -> _App:
     app = _App()
-    app["api_server_adapter"] = type("A", (), {"_expected_api_key": lambda self: key})()
+    app[API_SERVER_ADAPTER_KEY] = type("A", (), {"_expected_api_key": lambda self: key})()
     return app
 
 

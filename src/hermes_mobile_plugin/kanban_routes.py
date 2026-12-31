@@ -42,10 +42,7 @@ from typing import Any, Optional
 from aiohttp import web
 
 from .audio_routes import _json_response, _read_json
-from .auth import require_key
-
-# Alias for consistency with other routes
-require_key_strict = require_key
+from .auth import require_gateway, require_key
 
 logger = logging.getLogger(__name__)
 
@@ -455,7 +452,7 @@ async def _mode_get(request: web.Request) -> web.Response:
         return _unavailable(exc)
     except Exception as exc:  # noqa: BLE001
         logger.exception("kanban mode read failed")
-        return _error(f"Could not read Kanban mode: {exc}", 500)
+        return _error("Could not read Kanban mode", 500)
 
 
 @require_key
@@ -470,7 +467,7 @@ async def _mode_put(request: web.Request) -> web.Response:
         return _unavailable(exc)
     except Exception as exc:  # noqa: BLE001
         logger.exception("kanban mode write failed")
-        return _error(f"Could not update Kanban mode: {exc}", 500)
+        return _error("Could not update Kanban mode", 500)
 
 
 @require_key
@@ -482,7 +479,7 @@ async def _boards(request: web.Request) -> web.Response:
         return _unavailable(exc)
     except Exception as exc:  # noqa: BLE001
         logger.exception("kanban boards failed")
-        return _error(f"Could not list boards: {exc}", 500)
+        return _error("Could not list boards", 500)
 
 
 @require_key
@@ -495,7 +492,7 @@ async def _board(request: web.Request) -> web.Response:
         return _unavailable(exc)
     except Exception as exc:  # noqa: BLE001
         logger.exception("kanban board read failed")
-        return _error(f"Could not read the Kanban board: {exc}", 500)
+        return _error("Could not read the Kanban board", 500)
 
 
 @require_key
@@ -544,7 +541,7 @@ async def _create_task(request: web.Request) -> web.Response:
         return _error(str(exc), 400)
     except Exception as exc:  # noqa: BLE001
         logger.exception("kanban create failed")
-        return _error(f"Could not create the task: {exc}", 500)
+        return _error("Could not create the task", 500)
 
 
 @require_key
@@ -592,7 +589,7 @@ async def _task_detail(request: web.Request) -> web.Response:
         return _unavailable(exc)
     except Exception as exc:  # noqa: BLE001
         logger.exception("kanban task read failed")
-        return _error(f"Could not read the task: {exc}", 500)
+        return _error("Could not read the task", 500)
 
 
 @require_key
@@ -620,7 +617,7 @@ async def _comment(request: web.Request) -> web.Response:
         return _unavailable(exc)
     except Exception as exc:  # noqa: BLE001
         logger.exception("kanban comment failed")
-        return _error(f"Could not post the comment: {exc}", 500)
+        return _error("Could not post the comment", 500)
 
 
 @require_key
@@ -671,7 +668,7 @@ async def _action(request: web.Request) -> web.Response:
         return _unavailable(exc)
     except Exception as exc:  # noqa: BLE001
         logger.exception("kanban action failed")
-        return _error(f"Could not apply the action: {exc}", 500)
+        return _error("Could not apply the action", 500)
 
 
 @require_key
@@ -719,7 +716,7 @@ async def _events(request: web.Request) -> web.Response:
         return _unavailable(exc)
     except Exception as exc:  # noqa: BLE001
         logger.exception("kanban events failed")
-        return _error(f"Could not read Kanban events: {exc}", 500)
+        return _error("Could not read Kanban events", 500)
 
 
 @require_key
@@ -740,7 +737,7 @@ async def _assignees(request: web.Request) -> web.Response:
         return _unavailable(exc)
     except Exception as exc:  # noqa: BLE001
         logger.exception("kanban assignees failed")
-        return _error(f"Could not list assignees: {exc}", 500)
+        return _error("Could not list assignees", 500)
 
 
 @require_key
@@ -751,10 +748,10 @@ async def _swarm_get(request: web.Request) -> web.Response:
         return _unavailable(exc)
     except Exception as exc:  # noqa: BLE001
         logger.exception("swarm status failed")
-        return _error(f"Could not read Swarm status: {exc}", 500)
+        return _error("Could not read Swarm status", 500)
 
 
-@require_key_strict
+@require_gateway
 async def _swarm_install(request: web.Request) -> web.Response:
     """Creates a profile from a clone of the active one, so it is held to the
     same key requirement as the other profile-writing routes: a keyless
@@ -765,7 +762,7 @@ async def _swarm_install(request: web.Request) -> web.Response:
         return _unavailable(exc)
     except Exception as exc:  # noqa: BLE001
         logger.exception("swarm install failed")
-        return _error(f"Could not install the Swarm configuration: {exc}", 500)
+        return _error("Could not install the Swarm configuration", 500)
 
 
 def register(app: web.Application) -> None:

@@ -38,11 +38,8 @@ from aiohttp import web
 
 from .audio import AudioBackendError
 from .audio_routes import _json_response, _read_json, _unauthorized
-from .auth import require_key
+from .auth import require_gateway, require_key
 from .constants import HERMES_HOME
-
-# Alias for consistency with other routes
-require_key_strict = require_key
 
 logger = logging.getLogger(__name__)
 
@@ -623,7 +620,7 @@ async def _profiles_list_async() -> tuple[list[dict[str, Any]], bool]:
 # ── routes ─────────────────────────────────────────────────────────────
 
 
-@require_key_strict
+@require_key
 async def _list_profiles_route(request: web.Request) -> web.Response:
     """GET /api/mobile/agent-profiles -> {ok, profiles, count}."""
     try:
@@ -637,7 +634,7 @@ async def _list_profiles_route(request: web.Request) -> web.Response:
         return _json_response({"ok": False, "error": "Unable to load profiles"}, status=500)
 
 
-@require_key_strict
+@require_gateway
 async def _create_profile_route(request: web.Request) -> web.Response:
     """POST /api/mobile/agent-profiles -> {ok, profile} (201 on success)."""
     try:
@@ -708,7 +705,7 @@ async def _cleanup_failed_create(name: str, profile_dir: Path) -> None:
         logger.exception("cleanup of failed profile create failed: %s", profile_dir)
 
 
-@require_key_strict
+@require_key
 async def _get_profile_route(request: web.Request) -> web.Response:
     """GET /api/mobile/agent-profiles/{name} -> {ok, profile}."""
     name = request.match_info.get("name", "")
@@ -731,7 +728,7 @@ async def _get_profile_route(request: web.Request) -> web.Response:
     return _json_response({"ok": True, "profile": entry})
 
 
-@require_key_strict
+@require_gateway
 async def _update_profile_route(request: web.Request) -> web.Response:
     """PATCH /api/mobile/agent-profiles/{name} -> {ok, profile}."""
     name = request.match_info.get("name", "")
@@ -787,7 +784,7 @@ async def _update_profile_route(request: web.Request) -> web.Response:
     return _json_response({"ok": True, "profile": entry})
 
 
-@require_key_strict
+@require_gateway
 async def _delete_profile_route(request: web.Request) -> web.Response:
     """DELETE /api/mobile/agent-profiles/{name} -> {ok}. Refuses the active profile."""
     name = request.match_info.get("name", "")
@@ -822,7 +819,7 @@ async def _delete_profile_route(request: web.Request) -> web.Response:
         return _json_response({"ok": False, "error": "Could not delete profile"}, status=500)
 
 
-@require_key_strict
+@require_key
 async def _get_active_profile_route(request: web.Request) -> web.Response:
     """GET /api/mobile/agent-profiles/active -> {ok, profile}."""
     try:
@@ -838,7 +835,7 @@ async def _get_active_profile_route(request: web.Request) -> web.Response:
     return _json_response({"ok": True, "profile": entry})
 
 
-@require_key_strict
+@require_gateway
 async def _set_active_profile_route(request: web.Request) -> web.Response:
     """POST /api/mobile/agent-profiles/active -> {ok, profile}."""
     try:
@@ -865,7 +862,7 @@ async def _set_active_profile_route(request: web.Request) -> web.Response:
     return _json_response({"ok": True, "profile": entry})
 
 
-@require_key_strict
+@require_key
 async def _get_soul_route(request: web.Request) -> web.Response:
     """GET /api/mobile/agent-profiles/{name}/soul -> {ok, content}."""
     name = request.match_info.get("name", "")
@@ -886,7 +883,7 @@ async def _get_soul_route(request: web.Request) -> web.Response:
     return _json_response({"ok": True, "content": content})
 
 
-@require_key_strict
+@require_gateway
 async def _put_soul_route(request: web.Request) -> web.Response:
     """PUT /api/mobile/agent-profiles/{name}/soul -> {ok, content}."""
     name = request.match_info.get("name", "")

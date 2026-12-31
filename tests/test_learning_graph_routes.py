@@ -6,6 +6,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from hermes_mobile_plugin import learning_graph_routes
+from hermes_mobile_plugin.auth import API_SERVER_ADAPTER_KEY
 
 
 class _Adapter:
@@ -15,7 +16,7 @@ class _Adapter:
 
 async def _client():
     app = web.Application()
-    app["api_server_adapter"] = _Adapter()
+    app[API_SERVER_ADAPTER_KEY] = _Adapter()
     learning_graph_routes.register(app)
     client = TestClient(TestServer(app))
     await client.start_server()

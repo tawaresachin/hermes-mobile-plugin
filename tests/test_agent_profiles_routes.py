@@ -10,6 +10,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from hermes_mobile_plugin import agent_profiles_routes as routes
+from hermes_mobile_plugin.auth import API_SERVER_ADAPTER_KEY
 from hermes_mobile_plugin.audio import AudioBackendError
 
 AUTH = {"Authorization": "Bearer test-key"}
@@ -44,7 +45,7 @@ def home(tmp_path, monkeypatch):
 
 async def _client(home, *, adapter=None, client_max_size=2 * 1024 * 1024):
     app = web.Application(client_max_size=client_max_size)
-    app["api_server_adapter"] = adapter or _Adapter()
+    app[API_SERVER_ADAPTER_KEY] = adapter or _Adapter()
     routes.register(app)
     client = TestClient(TestServer(app))
     await client.start_server()

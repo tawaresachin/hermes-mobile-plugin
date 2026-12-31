@@ -33,7 +33,7 @@ class _Adapter:
 def _fake_app(adapter):
     app = {}
     if adapter is not None:
-        app["api_server_adapter"] = adapter
+        app[auth.API_SERVER_ADAPTER_KEY] = adapter
     return app
 
 
@@ -98,6 +98,55 @@ def test_allow_keyless_opt_in_restores_legacy_behaviour():
     req_opt = types.SimpleNamespace(app={"config": {"plugins": {"hermes-mobile-plugin": {"allow_keyless": True}}}}, headers={})
     with patch.object(auth, "_expected_key_cache", (sys.float_info.max, None)):
         assert auth._authorized(req_opt) is True
+
+
+def test_keyless_opt_in_rejects_presented_but_invalid_bearer():
+    """S3 regression: the keyless opt-in covers requests with NO credential.
+    A Bearer value that was presented and failed device + gateway checks is
+    a failed auth (401), never a keyless pass — otherwise any random token
+    string rides the opt-in."""
+    req = types.SimpleNamespace(
+        app={"config": {"plugins": {"hermes-mobile-plugin": {"allow_keyless": True}}}},
+        headers={"Authorization": "Bearer not-a-real-token"},
+    )
+    with patch.object(auth, "_expected_key_cache", (sys.float_info.max, None)), \
+         patch.object(auth, "_verify_device_token", return_value=None):
+        assert auth._authorized(req) is False
+
+
+def test_failed_auth_throttle_locks_caller_and_clears_on_success():
+    """S4 regression: the auth-failure limiter is wired into the gate. Ten
+    presented-but-invalid credentials from one caller lock that caller out
+    with 429 until the window passes; a successful auth clears the counter."""
+    import asyncio
+
+    gate = auth._gate(False)
+
+    @gate
+    async def handler(request):
+        return web.json_response({"ok": True})
+
+    req_bad = types.SimpleNamespace(
+        app={}, headers={"Authorization": "Bearer wrong"}, remote="10.0.0.9")
+    req_good = types.SimpleNamespace(
+        app={}, headers={"Authorization": "Bearer right-key"}, remote="10.0.0.9")
+
+    auth._auth_failures.clear()
+    try:
+        with patch.object(auth, "_expected_key_cache",
+                          (sys.float_info.max, "right-key")), \
+             patch.object(auth, "_verify_device_token", return_value=None):
+            for i in range(9):
+                resp = asyncio.run(handler(req_bad))
+                assert resp.status == 401, f"failure {i + 1} must be 401"
+            resp = asyncio.run(handler(req_bad))
+            assert resp.status == 429, "the failure that hits the limit locks out"
+            resp = asyncio.run(handler(req_good))
+            assert resp.status == 200, "good credential must clear the lockout"
+            resp = asyncio.run(handler(req_bad))
+            assert resp.status == 401, "counter cleared: failures resume at 401"
+    finally:
+        auth._auth_failures.clear()
 
 
 def test_download_rejects_traversal():

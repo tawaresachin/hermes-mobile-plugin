@@ -40,9 +40,6 @@ _CONFIG_NAMES = ("config.yaml", "config.yml")
 _MCP_KEYS = ("mcpServers", "mcp_servers", "mcp")
 _PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
-# Alias for backward compatibility - now require_key is already strict via auth module
-require_key_strict = require_key
-
 
 async def _in_thread(fn: Any, *args: Any, **kwargs: Any) -> Any:
     return await asyncio.wait_for(
@@ -319,7 +316,7 @@ def _failure(what: str) -> web.Response:
 
 
 def _invalid_profile(exc: ValueError) -> web.Response:
-    return _json_response({"ok": False, "error": str(exc)}, status=400)
+    return _json_response({"ok": False, "error": str(exc)[:300]}, status=400)
 
 
 async def _discover_items(what: str, key: str, fn: Any, profile: str | None) -> web.Response:
@@ -333,44 +330,44 @@ async def _discover_items(what: str, key: str, fn: Any, profile: str | None) -> 
         return _failure(what)
 
 
-@require_key_strict
+@require_key
 async def _capabilities_route(request: web.Request) -> web.Response:
     return await _discover_items(
         "capabilities", "capabilities", _get_capabilities, _request_profile(request))
 
 
-@require_key_strict
+@require_key
 async def _plugins_route(request: web.Request) -> web.Response:
     return await _discover_items(
         "plugins", "plugins", _get_plugins, _request_profile(request))
 
 
-@require_key_strict
+@require_key
 async def _mcp_servers_route(request: web.Request) -> web.Response:
     return await _discover_items(
         "MCP servers", "mcp_servers", _get_mcp_servers, _request_profile(request))
 
 
-@require_key_strict
+@require_key
 async def _projects_route(request: web.Request) -> web.Response:
     return await _discover_items(
         "projects", "projects", _get_projects, _request_profile(request))
 
 
-@require_key_strict
+@require_key
 async def _skills_route(request: web.Request) -> web.Response:
     return await _discover_items(
         "skills", "skills", _get_skills, _request_profile(request))
 
 
-@require_key_strict
+@require_key
 async def _legacy_mcp_servers_route(request: web.Request) -> web.Response:
     """Older installed apps expect the key ``servers``."""
     return await _discover_items(
         "MCP servers", "servers", _get_mcp_servers, _request_profile(request))
 
 
-@require_key_strict
+@require_key
 async def _all_capabilities_route(request: web.Request) -> web.Response:
     profile = _request_profile(request)
     try:
@@ -402,7 +399,7 @@ async def _all_capabilities_route(request: web.Request) -> web.Response:
         return _failure("capabilities")
 
 
-@require_key_strict
+@require_key
 async def _all_route(request: web.Request) -> web.Response:
     """Legacy aggregate shape kept for older installed apps."""
     profile = _request_profile(request)

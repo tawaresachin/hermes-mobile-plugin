@@ -28,7 +28,7 @@ from typing import Any, Dict, Optional, Tuple
 from aiohttp import web
 
 from .audio_routes import _json_response
-from .auth import require_key
+from .auth import require_gateway, require_key
 from .constants import HERMES_HOME
 
 logger = logging.getLogger(__name__)
@@ -151,7 +151,8 @@ def _run_check_git() -> Dict[str, Any]:
                 "installed_version": _installed_version(),
                 "detail": f"git: {cur} -> {lat} ({behind} behind origin/{branch})"}
     except Exception as exc:
-        return {"ok": False, "error": f"git fallback failed: {str(exc)[:200]}"}
+        logger.exception("git update fallback failed")
+        return {"ok": False, "error": "git fallback failed"}
 
 
 def _cli_update_refused() -> bool:
@@ -212,14 +213,14 @@ async def _update_check_route(request: web.Request) -> web.Response:
         data = await asyncio.to_thread(_run_check)
     except Exception as exc:
         logger.exception("mobile update check failed")
-        return _json_response({"ok": False, "error": str(exc)[:300]}, status=500)
+        return _json_response({"ok": False, "error": "Update check failed"}, status=500)
     # A failed probe must not silence the truth for a full TTL: cache errors
     # with an already-expired stamp so the next request retries live.
     _check_cache = (now + _CHECK_CACHE_TTL_S if data.get("ok") else now, data)
     return _json_response(data)
 
 
-@require_key
+@require_gateway
 async def _update_apply_route(request: web.Request) -> web.Response:
     """Detached update: `hermes update` then a gateway restart to load it.
 
@@ -321,7 +322,8 @@ async def _update_apply_route(request: web.Request) -> web.Response:
                 **detach,
             )
     except Exception as exc:
-        return _json_response({"ok": False, "error": str(exc)[:300]}, status=500)
+        logger.exception("mobile update apply failed")
+        return _json_response({"ok": False, "error": "Update could not be started"}, status=500)
     # Wait a short window so the caller learns whether the detached
     # chain actually started and is making progress -- not just that
     # Popen() accepted the argv.  A process that dies immediately

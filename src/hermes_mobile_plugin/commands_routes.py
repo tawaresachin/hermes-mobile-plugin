@@ -115,7 +115,7 @@ async def _commands_route(request: web.Request) -> web.Response:
         manifest = await asyncio.to_thread(_build_manifest)
     except Exception as exc:
         logger.exception("mobile commands: build failed")
-        return _json_response({"ok": False, "error": str(exc)}, status=500)
+        return _json_response({"ok": False, "error": "Internal server error"}, status=500)
     _manifest_cache = (now + _MANIFEST_TTL_S, manifest)
     return _json_response(manifest)
 
@@ -129,7 +129,7 @@ async def _command_resolve_route(request: web.Request) -> web.Response:
     try:
         body = await _read_json(request)
     except Exception as exc:
-        return _json_response({"ok": False, "error": str(exc)}, status=400)
+        return _json_response({"ok": False, "error": str(exc)[:300]}, status=400)
     command = str(body.get("command") or "").strip()[:200]
     args = str(body.get("args") or "").strip()[:8000]
     if not command:
@@ -151,7 +151,7 @@ async def _command_resolve_route(request: web.Request) -> web.Response:
         expanded = await asyncio.to_thread(_resolve)
     except Exception as exc:
         logger.exception("mobile command resolve failed")
-        return _json_response({"ok": False, "error": str(exc)}, status=500)
+        return _json_response({"ok": False, "error": "Internal server error"}, status=500)
     if expanded is None:
         return _json_response({"ok": False, "error": "not a skill command"}, status=404)
     return _json_response({"ok": True, "expanded": expanded})

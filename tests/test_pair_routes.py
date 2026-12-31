@@ -15,6 +15,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 from hermes_mobile_plugin import pair_routes
+from hermes_mobile_plugin.auth import API_SERVER_ADAPTER_KEY
 from hermes_mobile_plugin.qr_generator import render_pairing_html
 
 
@@ -28,7 +29,7 @@ class _Adapter:
 
 async def _client() -> TestClient:
     app = web.Application()
-    app["api_server_adapter"] = _Adapter()
+    app[API_SERVER_ADAPTER_KEY] = _Adapter()
     pair_routes.register(app)
     client = TestClient(TestServer(app))
     await client.start_server()
@@ -330,7 +331,7 @@ async def test_claim_route_is_rate_limited() -> None:
 async def test_pair_code_route_is_not_exposed() -> None:
     """Pair codes are only minted by the loopback /pair page, not a public route."""
     app = web.Application()
-    app["api_server_adapter"] = _Adapter()
+    app[API_SERVER_ADAPTER_KEY] = _Adapter()
     pair_routes.register(app)
     paths = {(r.method, r.resource.canonical) for r in app.router.routes()}
     assert ("GET", "/api/mobile/pair/code") not in paths
@@ -383,7 +384,7 @@ async def test_claim_and_revoke_routes_require_auth_for_device_list(monkeypatch)
     device_id = json.loads(claim_resp.body.decode())["device_id"]
 
     app = web.Application()
-    app["api_server_adapter"] = _Adapter("gateway-key")
+    app[API_SERVER_ADAPTER_KEY] = _Adapter("gateway-key")
     pair_routes.register(app)
     from aiohttp.test_utils import TestServer
     client = TestClient(TestServer(app))

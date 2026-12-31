@@ -27,7 +27,8 @@ from types import SimpleNamespace
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from hermes_mobile_plugin import pty_routes
+from hermes_mobile_plugin import device_tokens, pty_routes
+from hermes_mobile_plugin.auth import API_SERVER_ADAPTER_KEY
 
 AUTH = {"Authorization": "Bearer test-key"}
 
@@ -47,7 +48,7 @@ class _Adapter:
 
 async def _client(adapter=None):
     app = web.Application()
-    app["api_server_adapter"] = adapter or _Adapter()
+    app[API_SERVER_ADAPTER_KEY] = adapter or _Adapter()
     pty_routes.register(app)
     client = TestClient(TestServer(app))
     await client.start_server()
@@ -251,3 +252,57 @@ def test_source_has_no_hardcoded_identity_or_synthetic_prompt() -> None:
         "PROMPT=",
     ):
         assert literal not in source
+
+
+@pytest.fixture
+def paired_device_token(tmp_path, monkeypatch) -> str:
+    """A real paired-device token, paired against a temp devices file."""
+    monkeypatch.setattr(device_tokens, "DEVICES_PATH",
+                        tmp_path / "mobile-devices.json")
+    ok, _device_id, token = device_tokens.claim_pair_code(
+        device_tokens.create_pair_code(), "TestPhone")
+    assert ok
+    return token
+
+
+@pytest.mark.asyncio
+async def test_pty_info_rejects_paired_device_token(paired_device_token) -> None:
+    """A paired device token is not the gateway key: shell info stays closed
+    (a PTY is a shell on the gateway host; device tokens are scoped out)."""
+    client = await _client(_Adapter(key="test-key"))
+    try:
+        resp = await client.get(
+            "/api/mobile/pty/info",
+            headers={"Authorization": f"Bearer {paired_device_token}"})
+        assert resp.status == 401
+        assert (await resp.json())["error"] == "unauthorized"
+        resp = await client.get("/api/mobile/pty/info", headers=AUTH)
+        assert resp.status == 200
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_pty_ws_rejects_paired_device_token(paired_device_token) -> None:
+    """The WS upgrade is gateway-key only; a device token never upgrades."""
+    client = await _client(_Adapter(key="test-key"))
+    try:
+        resp = await client.get(
+            "/api/mobile/pty/ws",
+            headers={"Authorization": f"Bearer {paired_device_token}"})
+        assert resp.status == 401
+        assert (await resp.json())["error"] == "unauthorized"
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_pty_ws_gateway_key_upgrades() -> None:
+    """Positive control: the gateway key does upgrade the WS route. No hello
+    frame is sent, so no shell spawns and the session tears down cleanly."""
+    client = await _client(_Adapter(key="test-key"))
+    try:
+        async with client.ws_connect("/api/mobile/pty/ws", headers=AUTH) as ws:
+            assert not ws.closed
+    finally:
+        await client.close()
