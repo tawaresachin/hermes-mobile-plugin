@@ -151,6 +151,7 @@ All routes are mounted on the `api_server` platform and require the Bearer key. 
 | `POST /api/mobile/pair/claim` | Claim a one-time pair code (`{code, device_name}`) and receive a device token. This endpoint is unauthenticated by design and rate-limited; pair codes are only created by the loopback `/pair` page. |
 | `GET /api/mobile/devices` | List paired devices. Requires auth. |
 | `DELETE /api/mobile/devices/{device_id}` | Revoke a paired device. Requires auth. |
+| `GET /api/mobile/events` | WebSocket event stream (plugin ≥ 0.1.0): `turn-completed`, `approval-requested`, `session-created`, `kanban-task-changed`. Requires auth; one client (a newer connection replaces the old). Payloads are plaintext JSON over your own gateway/TLS connection — there is no cloud relay. |
 
 ## Cross-platform support
 

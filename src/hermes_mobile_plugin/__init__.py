@@ -110,6 +110,7 @@ def _wire_audio_routes(native: Any, adapter: Any) -> None:
             from .capabilities_routes import register as _register_capabilities_routes
             from .kanban_routes import register as _register_kanban_routes
             from .commands_routes import register as _register_command_routes
+            from .events_routes import register as _register_events_routes
             from .learning_graph_routes import register as _register_learning_graph_routes
             from .pair_routes import register as _register_pair_routes
             from .providers_routes import register as _register_providers_routes
@@ -140,6 +141,7 @@ def _wire_audio_routes(native: Any, adapter: Any) -> None:
             _register_capabilities_routes(native)
             _register_kanban_routes(native)
             _register_learning_graph_routes(native)
+            _register_events_routes(native)
             _register_pair_routes(native)
         except Exception:
             logger.exception("[hermes-mobile-plugin] Failed to register audio routes")
@@ -194,6 +196,13 @@ def register(ctx: Any) -> None:
         logger.warning(
             "[Hermes Mobile Plugin] Could not register api_server handler: %s", exc
         )
+
+    # Forward gateway lifecycle hooks to the live event WebSocket.
+    try:
+        from .events_routes import install_hooks
+        install_hooks(ctx)
+    except Exception as exc:  # noqa: BLE001 - event channel is optional
+        logger.warning("[Hermes Mobile Plugin] Could not register event hooks: %s", exc)
 
     # Keep-alive: spawn the detached gateway watchdog. It lives OUTSIDE the
     # gateway process, so if the gateway dies (crash, OOM, reboot script) it
