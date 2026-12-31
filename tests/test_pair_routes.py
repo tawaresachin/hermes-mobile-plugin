@@ -15,6 +15,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 from hermes_mobile_plugin import pair_routes
+from hermes_mobile_plugin.auth import API_SERVER_ADAPTER_KEY
 from hermes_mobile_plugin.qr_generator import render_pairing_html
 
 
@@ -28,7 +29,7 @@ class _Adapter:
 
 async def _client() -> TestClient:
     app = web.Application()
-    app["api_server_adapter"] = _Adapter()
+    app[API_SERVER_ADAPTER_KEY] = _Adapter()
     pair_routes.register(app)
     client = TestClient(TestServer(app))
     await client.start_server()
@@ -330,7 +331,7 @@ async def test_claim_route_is_rate_limited() -> None:
 async def test_pair_code_route_is_not_exposed() -> None:
     """Pair codes are only minted by the loopback /pair page, not a public route."""
     app = web.Application()
-    app["api_server_adapter"] = _Adapter()
+    app[API_SERVER_ADAPTER_KEY] = _Adapter()
     pair_routes.register(app)
     paths = {(r.method, r.resource.canonical) for r in app.router.routes()}
     assert ("GET", "/api/mobile/pair/code") not in paths
@@ -383,7 +384,7 @@ async def test_claim_and_revoke_routes_require_auth_for_device_list(monkeypatch)
     device_id = json.loads(claim_resp.body.decode())["device_id"]
 
     app = web.Application()
-    app["api_server_adapter"] = _Adapter("gateway-key")
+    app[API_SERVER_ADAPTER_KEY] = _Adapter("gateway-key")
     pair_routes.register(app)
     from aiohttp.test_utils import TestServer
     client = TestClient(TestServer(app))
@@ -404,3 +405,50 @@ async def test_claim_and_revoke_routes_require_auth_for_device_list(monkeypatch)
         pair_routes._claim_attempts.clear()
         if device_tokens.DEVICES_PATH.exists():
             device_tokens.DEVICES_PATH.unlink()
+
+
+@pytest.mark.asyncio
+async def test_device_token_gets_403_on_gateway_only_device_routes(
+    tmp_path, monkeypatch
+) -> None:
+    """F2b regression: a paired device token is phone scope, not host scope.
+    Both device routes are gateway-only, so a VALID device token must get 403
+    — never 200 — on list and revoke. The token authenticates but lacks the
+    gateway scope, so it is rejected as insufficient-scope, not accepted."""
+    from hermes_mobile_plugin import device_tokens
+
+    monkeypatch.setattr(device_tokens, "DEVICES_PATH", tmp_path / "mobile-devices.json")
+    device_tokens._pair_codes.clear()
+    device_tokens._devices_cache = None
+    pair_routes._claim_attempts.clear()
+
+    code = device_tokens.create_pair_code()
+    claim_req = mock.Mock()
+    claim_req.remote = "192.168.1.13"
+    claim_req.json = mock.AsyncMock(return_value={"code": code, "device_name": "Phone"})
+    claim_resp = await pair_routes._claim_route(claim_req)
+    assert claim_resp.status == 200
+    import json
+
+    body = json.loads(claim_resp.body.decode())
+    device_id = body["device_id"]
+    device_token = body["device_token"]
+
+    app = web.Application()
+    app[API_SERVER_ADAPTER_KEY] = _Adapter("gateway-key")
+    pair_routes.register(app)
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        headers = {"Authorization": f"Bearer {device_token}"}
+        async with client.get("/api/mobile/devices", headers=headers) as resp:
+            assert resp.status == 403, "device token must not list devices"
+        async with client.delete(
+            f"/api/mobile/devices/{device_id}", headers=headers
+        ) as resp:
+            assert resp.status == 403, "device token must not revoke devices"
+    finally:
+        await client.close()
+        device_tokens._pair_codes.clear()
+        pair_routes._claim_attempts.clear()
+        device_tokens._devices_cache = None

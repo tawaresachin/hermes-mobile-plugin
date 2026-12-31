@@ -153,7 +153,7 @@ def transcribe_audio(
             from tools.voice_mode import transcribe_recording
         except ImportError as exc:
             raise AudioBackendError(
-                f"Transcription provider unavailable: {exc}", status=503
+                "Transcription provider unavailable", status=503
             )
 
         scope = _resolve_profile_scope(profile)
@@ -163,7 +163,7 @@ def transcribe_audio(
             except Exception as exc:
                 logger.exception("Mobile voice transcription failed")
                 raise AudioBackendError(
-                    f"Transcription failed: {exc}", status=500
+                    "Transcription failed", status=500
                 )
 
         if not isinstance(result, dict):
@@ -210,7 +210,7 @@ def synthesize_speech(
         from tools.tts_tool import text_to_speech_tool
     except ImportError as exc:
         raise AudioBackendError(
-            f"TTS provider unavailable: {exc}", status=503
+            "TTS provider unavailable", status=503
         )
 
     import json as _json
@@ -223,7 +223,7 @@ def synthesize_speech(
         except Exception as exc:
             logger.exception("Mobile voice TTS failed")
             raise AudioBackendError(
-                f"Speech synthesis failed: {exc}", status=500
+                "Speech synthesis failed", status=500
             )
 
     if not result.get("success"):
@@ -240,7 +240,8 @@ def synthesize_speech(
         with open(file_path, "rb") as fh:
             audio_bytes = fh.read()
     except OSError as exc:
-        raise AudioBackendError(f"Could not read audio: {exc}", status=500)
+        logger.exception("Could not read audio file")
+        raise AudioBackendError("Could not read audio", status=500)
     finally:
         try:
             os.unlink(file_path)

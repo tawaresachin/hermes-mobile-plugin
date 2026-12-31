@@ -40,7 +40,7 @@ from .device_tokens import (
     revoke_device,
 )
 from .qr_generator import QRConfigError, render_pairing_html
-from .auth import _authorized, _unauthorized
+from .auth import require_gateway
 
 logger = logging.getLogger(__name__)
 
@@ -233,7 +233,16 @@ async def _claim_route(request: web.Request) -> web.Response:
 
     raw_name = body.get("device_name", "Hermes Device")
     device_name = (raw_name if isinstance(raw_name, str) else "Hermes Device").strip()[:128] or "Hermes Device"
-    success, device_id, device_token_or_error = claim_pair_code(pair_code, device_name)
+    try:
+        success, device_id, device_token_or_error = claim_pair_code(pair_code, device_name)
+    except Exception:
+        # P4: claim_pair_code raises when the devices file cannot be saved;
+        # never report a failed persistence as a successful claim.
+        logger.exception("hermes-mobile-plugin: pair claim failed to persist")
+        return web.json_response(
+            {"ok": False, "error": "Pairing could not be saved"},
+            status=500,
+        )
     if not success:
         return web.json_response(
             {"ok": False, "error": device_token_or_error},
@@ -249,28 +258,28 @@ async def _claim_route(request: web.Request) -> web.Response:
     })
 
 
+@require_gateway
 async def _devices_route(request: web.Request) -> web.Response:
     """GET /api/mobile/devices - List all paired devices.
 
-    Requires the gateway API key or a paired device token for authentication.
+    Gateway key only: the device list (names, last-seen times) is host
+    information, not phone scope (S1).
     Response: {"ok": True, "devices": [{"id", "name", "created_at", "last_seen"}, ...]}
 
     Returns device info without exposing tokens or hashes.
     """
-    if not _authorized(request):
-        return _unauthorized()
     devices = list_devices()
     return web.json_response({"ok": True, "devices": devices})
 
 
+@require_gateway
 async def _device_revoke_route(request: web.Request) -> web.Response:
     """DELETE /api/mobile/devices/{device_id} - Revoke a paired device.
 
-    Requires the gateway API key or a paired device token for authentication.
+    Gateway key ONLY (S1): revocation is a host administrative action, so a
+    paired device token must never be able to revoke devices.
     Response: {"ok": True} on success, {"ok": False, "error": "..."} on failure.
     """
-    if not _authorized(request):
-        return _unauthorized()
     device_id = request.match_info.get("device_id", "")
     if not device_id:
         return web.json_response(
@@ -278,7 +287,17 @@ async def _device_revoke_route(request: web.Request) -> web.Response:
             status=400,
         )
 
-    success = revoke_device(device_id)
+    try:
+        # The devices file lives on disk: keep the event loop responsive (P1)
+        # and surface persistence failures as 500 instead of claiming success
+        # on a token that is still live on disk (P4).
+        success = await asyncio.to_thread(revoke_device, device_id)
+    except Exception:
+        logger.exception("hermes-mobile-plugin: device revoke failed to persist")
+        return web.json_response(
+            {"ok": False, "error": "Device could not be revoked"},
+            status=500,
+        )
     if not success:
         return web.json_response(
             {"ok": False, "error": "Device not found"},

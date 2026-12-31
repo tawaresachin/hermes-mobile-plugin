@@ -28,7 +28,7 @@ from typing import Any, Dict, Optional
 from aiohttp import web
 
 from .audio_routes import _json_response
-from .auth import require_key
+from .auth import require_gateway, require_key
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +61,7 @@ async def _list(request: web.Request) -> web.Response:
         return _json_response(data)
     except Exception as exc:
         logger.exception("mobile providers list failed")
-        return _json_response({"ok": False, "error": str(exc)[:300]}, status=500)
+        return _json_response({"ok": False, "error": "Could not list provider endpoints"}, status=500)
 
 
 async def _upsert(request: web.Request) -> web.Response:
@@ -170,13 +170,18 @@ async def _validate(request: web.Request) -> web.Response:
     except Exception as exc:
         logger.exception("mobile providers validate failed")
         return _json_response({"ok": False, "reachable": False,
-                               "error": str(exc)[:300], "message": str(exc)[:200],
+                               "error": "endpoint validation failed",
+                               "message": "endpoint validation failed",
                                "models": []}, status=500)
 
 
 def register(app: web.Application) -> None:
     app.router.add_get("/api/mobile/providers", require_key(_list))
-    app.router.add_post("/api/mobile/providers", require_key(_upsert))
-    app.router.add_delete("/api/mobile/providers/{endpoint_id}", require_key(_delete))
-    app.router.add_post("/api/mobile/providers/{endpoint_id}/activate", require_key(_activate))
-    app.router.add_post("/api/mobile/providers/validate", require_key(_validate))
+    # Mutating provider routes are gateway-scoped: they write host provider
+    # config (endpoints, keys, the active selection), and _validate probes a
+    # caller-supplied base_url from the gateway's network position. A device
+    # token must not reach any of them (auth._gateway_authorized docstring).
+    app.router.add_post("/api/mobile/providers", require_gateway(_upsert))
+    app.router.add_delete("/api/mobile/providers/{endpoint_id}", require_gateway(_delete))
+    app.router.add_post("/api/mobile/providers/{endpoint_id}/activate", require_gateway(_activate))
+    app.router.add_post("/api/mobile/providers/validate", require_gateway(_validate))

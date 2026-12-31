@@ -50,9 +50,6 @@ _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._\-]{1,128}$")  # filenames (no path se
 
 from .auth import _authorized, _unauthorized, require_key, _get_allow_keyless
 
-# Backwards compatibility: alias for existing code that imports from audio_routes
-require_key_strict = require_key
-
 
 async def _read_json(request: web.Request) -> dict:
     try:
@@ -346,7 +343,7 @@ async def _upload_route(request: web.Request) -> web.Response:
     except Exception as exc:  # noqa: BLE001
         target.unlink(missing_ok=True)
         logger.exception("upload failed")
-        return _json_response({"ok": False, "error": f"upload failed: {exc}"}, status=500)
+        return _json_response({"ok": False, "error": "Internal server error"}, status=500)
 
     if written == 0:
         target.unlink(missing_ok=True)

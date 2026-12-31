@@ -388,7 +388,7 @@ async def _system_awake_route(request: web.Request) -> web.Response:
     try:
         payload = await _read_json(request)
     except Exception as exc:  # AudioBackendError also lands here
-        return _json_response({"ok": False, "error": str(exc)}, status=400)
+        return _json_response({"ok": False, "error": str(exc)[:300]}, status=400)
 
     awake = bool(payload.get("awake"))
     mechanism = _mechanism()
@@ -408,7 +408,8 @@ async def _system_awake_route(request: web.Request) -> web.Response:
             # subprocess.run / Popen.wait / ps never wedges all requests.
             await asyncio.to_thread(_apply_subprocess, awake, mechanism)
     except Exception as exc:
-        return _json_response({"ok": False, "error": str(exc)}, status=500)
+        logger.exception("mobile keep-awake failed")
+        return _json_response({"ok": False, "error": "Internal server error"}, status=500)
 
     try:
         _AWAKE_FLAG.write_text("on" if awake else "off", encoding="utf-8")
@@ -424,7 +425,7 @@ async def _diag_route(request: web.Request) -> web.Response:
     try:
         payload = await _read_json(request)
     except Exception as exc:
-        return _json_response({"ok": False, "error": str(exc)}, status=400)
+        return _json_response({"ok": False, "error": str(exc)[:300]}, status=400)
 
     log = payload.get("log")
     if not isinstance(log, str) or not log.strip():
@@ -453,7 +454,8 @@ async def _diag_route(request: web.Request) -> web.Response:
         )
         oldest_size = oldest.stat().st_size if oldest.is_file() else 0
     except OSError as exc:
-        return _json_response({"ok": False, "error": str(exc)}, status=500)
+        logger.exception("mobile diag: size check failed")
+        return _json_response({"ok": False, "error": "Internal server error"}, status=500)
     if current_total - oldest_size + len(content) > _DIAG_DIR_CAP:
         return _json_response({"ok": False, "error": "diag storage full"}, status=507)
 
@@ -467,7 +469,8 @@ async def _diag_route(request: web.Request) -> web.Response:
             os.fsync(fh.fileno())
     except OSError as exc:
         temp_path.unlink(missing_ok=True)
-        return _json_response({"ok": False, "error": str(exc)}, status=500)
+        logger.exception("mobile diag: temp write failed")
+        return _json_response({"ok": False, "error": "Internal server error"}, status=500)
 
     renamed: list[tuple[Path, Path]] = []
     try:
@@ -488,7 +491,8 @@ async def _diag_route(request: web.Request) -> web.Response:
             except OSError:
                 pass
         temp_path.unlink(missing_ok=True)
-        return _json_response({"ok": False, "error": str(exc)}, status=500)
+        logger.exception("mobile diag: rotation failed")
+        return _json_response({"ok": False, "error": "Internal server error"}, status=500)
     logger.info("mobile diag log stored: %s (%d bytes)", path.name, len(log))
     return _json_response({"ok": True, "path": str(path)})
 

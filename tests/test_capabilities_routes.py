@@ -15,6 +15,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from hermes_mobile_plugin import capabilities_routes
+from hermes_mobile_plugin.auth import API_SERVER_ADAPTER_KEY
 
 CONFIG_YAML = """\
 mcp_servers:
@@ -45,7 +46,7 @@ class _App(dict):
 
 def _app_with(adapter_key="scoped"):
     app = _App()
-    app["api_server_adapter"] = type("A", (), {"_expected_api_key": lambda self: adapter_key})()
+    app[API_SERVER_ADAPTER_KEY] = type("A", (), {"_expected_api_key": lambda self: adapter_key})()
     return app
 
 
@@ -124,7 +125,7 @@ async def _client(tmp_path, monkeypatch, *, adapter=None):
     capabilities_routes.HERMES_HOME = tmp_path.resolve()
     try:
         app = web.Application()
-        app["api_server_adapter"] = adapter or _Adapter()
+        app[API_SERVER_ADAPTER_KEY] = adapter or _Adapter()
         capabilities_routes.register(app)
         client = TestClient(TestServer(app))
         await client.start_server()
@@ -300,7 +301,7 @@ async def test_http_capabilities_all_supports_profile_query(tmp_path, monkeypatc
     monkeypatch.setattr(capabilities_routes, "_profile_root", lambda p: scoped_root if p == "work" else global_root)
     _stub_host_profile_scope(monkeypatch)
     app = web.Application()
-    app["api_server_adapter"] = _Adapter()
+    app[API_SERVER_ADAPTER_KEY] = _Adapter()
     capabilities_routes.register(app)
     client = TestClient(TestServer(app))
     await client.start_server()

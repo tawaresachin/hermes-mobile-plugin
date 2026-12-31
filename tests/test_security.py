@@ -33,7 +33,7 @@ class _Adapter:
 def _fake_app(adapter):
     app = {}
     if adapter is not None:
-        app["api_server_adapter"] = adapter
+        app[auth.API_SERVER_ADAPTER_KEY] = adapter
     return app
 
 
@@ -60,6 +60,19 @@ def test_keyless_adapter_falls_back_to_config_chain():
     the gateway ITSELF runs keyless."""
     with patch.object(auth, "_expected_key_cache", (sys.float_info.max, None)):
         assert auth._expected_key(None) is None
+
+
+def test_expected_key_config_chain_returns_configured_key():
+    """Finding 1 regression (PR #8): a key configured in config.yaml
+    (platforms.api_server.extra.key) must resolve when no adapter is mounted.
+    The PR indented the cache-write and return into the `if not key:` branch,
+    so the adapter-less, config-keyed path fell off the end of _expected_key
+    and returned None — a fail-closed lockout. Pin the config chain so a
+    relapse fails the suite."""
+    with patch.object(auth, "_expected_key_cache", (-1e9, None)), \
+         patch.object(auth, "load_hermes_config",
+                      return_value={"platforms": {"api_server": {"extra": {"key": "cfg-key"}}}}):
+        assert auth._expected_key(None) == "cfg-key"
 
 
 def test_authorized_fails_closed_when_key_unresolved():
@@ -98,6 +111,78 @@ def test_allow_keyless_opt_in_restores_legacy_behaviour():
     req_opt = types.SimpleNamespace(app={"config": {"plugins": {"hermes-mobile-plugin": {"allow_keyless": True}}}}, headers={})
     with patch.object(auth, "_expected_key_cache", (sys.float_info.max, None)):
         assert auth._authorized(req_opt) is True
+
+
+def test_keyless_opt_in_rejects_presented_but_invalid_bearer():
+    """S3 regression: the keyless opt-in covers requests with NO credential.
+    A Bearer value that was presented and failed device + gateway checks is
+    a failed auth (401), never a keyless pass — otherwise any random token
+    string rides the opt-in."""
+    req = types.SimpleNamespace(
+        app={"config": {"plugins": {"hermes-mobile-plugin": {"allow_keyless": True}}}},
+        headers={"Authorization": "Bearer not-a-real-token"},
+    )
+    with patch.object(auth, "_expected_key_cache", (sys.float_info.max, None)), \
+         patch.object(auth, "_verify_device_token", return_value=None):
+        assert auth._authorized(req) is False
+
+
+def test_keyless_opt_in_does_not_open_gateway_only_route():
+    """F2a regression: allow_keyless reopens the keyless CHAT surface only.
+    A require_gateway route must still refuse a credential-less caller even
+    with the opt-in on — otherwise enabling keyless chat would silently
+    reopen PTY / providers / updates / device-revoke (the S3 promise)."""
+    import asyncio
+
+    @auth.require_gateway
+    async def gateway_route(request):
+        return web.json_response({"ok": True})
+
+    req = types.SimpleNamespace(
+        app={"config": {"plugins": {"hermes-mobile-plugin": {"allow_keyless": True}}}},
+        headers={},
+        remote="10.0.0.5",
+    )
+    with patch.object(auth, "_expected_key_cache", (sys.float_info.max, None)):
+        resp = asyncio.run(gateway_route(req))
+    assert resp.status == 401, (
+        "keyless opt-in must not open a gateway-only route (S3/F2a)"
+    )
+
+
+def test_failed_auth_throttle_locks_caller_and_clears_on_success():
+    """S4 regression: the auth-failure limiter is wired into the gate. Ten
+    presented-but-invalid credentials from one caller lock that caller out
+    with 429 until the window passes; a successful auth clears the counter."""
+    import asyncio
+
+    gate = auth._gate(False)
+
+    @gate
+    async def handler(request):
+        return web.json_response({"ok": True})
+
+    req_bad = types.SimpleNamespace(
+        app={}, headers={"Authorization": "Bearer wrong"}, remote="10.0.0.9")
+    req_good = types.SimpleNamespace(
+        app={}, headers={"Authorization": "Bearer right-key"}, remote="10.0.0.9")
+
+    auth._auth_failures.clear()
+    try:
+        with patch.object(auth, "_expected_key_cache",
+                          (sys.float_info.max, "right-key")), \
+             patch.object(auth, "_verify_device_token", return_value=None):
+            for i in range(9):
+                resp = asyncio.run(handler(req_bad))
+                assert resp.status == 401, f"failure {i + 1} must be 401"
+            resp = asyncio.run(handler(req_bad))
+            assert resp.status == 429, "the failure that hits the limit locks out"
+            resp = asyncio.run(handler(req_good))
+            assert resp.status == 200, "good credential must clear the lockout"
+            resp = asyncio.run(handler(req_bad))
+            assert resp.status == 401, "counter cleared: failures resume at 401"
+    finally:
+        auth._auth_failures.clear()
 
 
 def test_download_rejects_traversal():

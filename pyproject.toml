@@ -13,7 +13,7 @@ authors = [{name = "Sachin Taware"}]
 dependencies = [
     "pyyaml>=6.0",
     "qrcode>=7.4",
-    "aiohttp>=3.8",
+    "aiohttp>=3.9",
     "ruamel.yaml>=0.18",
 ]
 
@@ -46,3 +46,15 @@ target-version = ["py310"]
 [tool.ruff]
 line-length = 88
 target-version = "py310"
+
+[tool.ruff.lint]
+# Pin the rule set to a superset of the gate CI enforces (.github/workflows/ci.yml
+# runs `ruff check --select F821 src/ tests/`; E9 adds syntax-error detection),
+# so a green local run means a green CI lint job. Without this, ruff's broad
+# default ruleset (F/E/B/UP/RUF and many more, per its docs) drowns
+# `ruff check .` in style findings the project never opted into. Widen
+# deliberately if the repo is ever brought up to a larger set.
+select = ["E9", "F821"]
+
+[tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "function"

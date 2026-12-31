@@ -121,10 +121,11 @@ def _hermes_cwd() -> Path:
 
 
 def _authorized_ws(request: web.Request) -> bool:
-    """Gate the WS upgrade on the gateway key (keyless = open, same
-    posture as the rest of the mobile routes; unresolvable = closed)."""
-    from .audio_routes import _authorized
-    return _authorized(request)
+    """Gate the WS upgrade on the gateway key ONLY (keyless = closed; the
+    rest of the mobile routes may accept a paired device token, but a PTY
+    is a shell on the gateway host — auth._gateway_authorized)."""
+    from .auth import _gateway_authorized
+    return _gateway_authorized(request)
 
 
 async def _pty_info_route(request: web.Request) -> web.Response:
@@ -135,9 +136,9 @@ async def _pty_info_route(request: web.Request) -> web.Response:
     spawn uses (``_hermes_cwd``), so the path shown in the mobile header is
     byte-for-byte the directory the shell starts in.
     """
-    from .audio_routes import _authorized, _unauthorized
+    from .auth import _gateway_authorized, _unauthorized
 
-    if not _authorized(request):
+    if not _gateway_authorized(request):
         return _unauthorized()
     cwd = _hermes_cwd()
     return web.json_response({
@@ -375,7 +376,8 @@ async def _pty_ws_route(request: web.Request) -> web.WebSocketResponse:
                 try:
                     s.spawn()
                 except Exception as exc:  # noqa: BLE001
-                    await ws.send_json({"t": "err", "m": f"spawn failed: {exc}"})
+                    logger.exception("pty spawn failed")
+                    await ws.send_json({"t": "err", "m": "spawn failed"})
                     s.kill()
                     break
                 sess = s

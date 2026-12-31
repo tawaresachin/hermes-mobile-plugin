@@ -96,9 +96,9 @@ Two routes make the phone self-sufficient:
   `default` profile would make a swarm depend on a gateway that is busy serving
   chats, and on skills (`requesting-code-review`, `humanizer`) that profile may
   not have. The clone carries the same skills and credentials by construction.
-- The install route requires a non-empty gateway key (`require_key_strict`,
-  the same rule the profile routes follow): it clones `.env` and rewrites
-  `config.yaml`, so a keyless gateway must not expose it to the LAN.
+- The install route requires a non-empty gateway key (`require_gateway`,
+  the same rule the profile mutation routes follow): it clones `.env` and
+  rewrites `config.yaml`, so a keyless gateway must not expose it to the LAN.
 - The clone gets its own 300 s deadline. The generic 30 s budget would cancel
   the awaiter while the copy kept running, reporting failure for a host that
   was mid-install (a skills tree copy is 10 s on a laptop, minutes on Termux).

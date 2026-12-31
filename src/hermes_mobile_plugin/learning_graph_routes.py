@@ -18,9 +18,6 @@ from .audio_routes import _json_response
 from .auth import require_key
 from .capabilities_routes import _profile_root, _request_profile
 
-# Alias for consistency with other routes
-require_key_strict = require_key
-
 logger = logging.getLogger(__name__)
 
 _TIMEOUT_SECONDS = 30
@@ -39,7 +36,7 @@ async def _build_graph(profile: str | None) -> dict[str, Any]:
     )
 
 
-@require_key_strict
+@require_key
 async def _learning_graph_route(request: web.Request) -> web.Response:
     profile = _request_profile(request)
     try:
@@ -47,7 +44,7 @@ async def _learning_graph_route(request: web.Request) -> web.Response:
             _profile_root(profile)  # validate before touching graph state
         graph = await _build_graph(profile)
     except ValueError as exc:
-        return _json_response({"ok": False, "error": str(exc)}, status=400)
+        return _json_response({"ok": False, "error": str(exc)[:300]}, status=400)
     except Exception as exc:  # noqa: BLE001 - never invent an empty graph
         logger.warning("[hermes-mobile-plugin] learning graph unavailable: %s", exc)
         return _json_response(
