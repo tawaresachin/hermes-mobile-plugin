@@ -130,6 +130,13 @@ def _wire_audio_routes(native: Any, adapter: Any) -> None:
             )
             return
         try:
+            from .auth import install_device_token_auth
+            install_device_token_auth(adapter)
+        except Exception as exc:  # noqa: BLE001 - best-effort compatibility patch
+            logger.warning(
+                "[hermes-mobile-plugin] Could not enable device-token core auth: %s", exc
+            )
+        try:
             _register_routes(native)
             _register_system_routes(native)
             _register_command_routes(native)

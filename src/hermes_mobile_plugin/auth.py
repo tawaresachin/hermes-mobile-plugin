@@ -210,6 +210,41 @@ def _gateway_authorized(request: web.Request) -> bool:
     return _credential_type(request) == "gateway"
 
 
+def install_device_token_auth(adapter: Any) -> None:
+    """Let the gateway's core API routes accept paired device tokens too.
+
+    Plugin routes verify device tokens themselves, but the api_server's core
+    handlers (/v1/models, /api/sessions, /v1/runs, ...) only compare against
+    the single gateway key via ``adapter._check_auth``. Wrapping that method
+    keeps per-device tokens (and revocation) meaningful for every phone
+    request instead of forcing the app to fall back to the shared key.
+    Idempotent per adapter.
+    """
+    if adapter is None or getattr(adapter, "_mobile_device_token_auth", False):
+        return
+    original = getattr(adapter, "_check_auth", None)
+    if original is None or not callable(original):
+        return
+
+    def _check_auth(request: web.Request) -> Optional[web.Response]:
+        result = original(request)
+        if result is None:
+            return None
+        header = request.headers.get("Authorization", "")
+        if header.startswith("Bearer "):
+            token = header[len("Bearer "):].strip()
+            if token and _verify_device_token(token):
+                return None
+        return result
+
+    try:
+        adapter._check_auth = _check_auth
+        adapter._mobile_device_token_auth = True
+        logger.info("hermes-mobile-plugin: enabled paired-device tokens on gateway core routes")
+    except Exception as exc:  # noqa: BLE001 - patching an older adapter is best-effort
+        logger.warning("hermes-mobile-plugin: could not enable device-token core auth: %s", exc)
+
+
 def _unauthorized() -> web.Response:
     return web.json_response(
         {"ok": False, "error": "unauthorized"},
@@ -313,4 +348,5 @@ __all__ = [
     "_expected_key",
     "_get_allow_keyless",
     "_verify_device_token",
+    "install_device_token_auth",
 ]
