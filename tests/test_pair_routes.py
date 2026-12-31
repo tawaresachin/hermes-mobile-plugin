@@ -405,3 +405,50 @@ async def test_claim_and_revoke_routes_require_auth_for_device_list(monkeypatch)
         pair_routes._claim_attempts.clear()
         if device_tokens.DEVICES_PATH.exists():
             device_tokens.DEVICES_PATH.unlink()
+
+
+@pytest.mark.asyncio
+async def test_device_token_gets_403_on_gateway_only_device_routes(
+    tmp_path, monkeypatch
+) -> None:
+    """F2b regression: a paired device token is phone scope, not host scope.
+    Both device routes are gateway-only, so a VALID device token must get 403
+    — never 200 — on list and revoke. The token authenticates but lacks the
+    gateway scope, so it is rejected as insufficient-scope, not accepted."""
+    from hermes_mobile_plugin import device_tokens
+
+    monkeypatch.setattr(device_tokens, "DEVICES_PATH", tmp_path / "mobile-devices.json")
+    device_tokens._pair_codes.clear()
+    device_tokens._devices_cache = None
+    pair_routes._claim_attempts.clear()
+
+    code = device_tokens.create_pair_code()
+    claim_req = mock.Mock()
+    claim_req.remote = "192.168.1.13"
+    claim_req.json = mock.AsyncMock(return_value={"code": code, "device_name": "Phone"})
+    claim_resp = await pair_routes._claim_route(claim_req)
+    assert claim_resp.status == 200
+    import json
+
+    body = json.loads(claim_resp.body.decode())
+    device_id = body["device_id"]
+    device_token = body["device_token"]
+
+    app = web.Application()
+    app[API_SERVER_ADAPTER_KEY] = _Adapter("gateway-key")
+    pair_routes.register(app)
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        headers = {"Authorization": f"Bearer {device_token}"}
+        async with client.get("/api/mobile/devices", headers=headers) as resp:
+            assert resp.status == 403, "device token must not list devices"
+        async with client.delete(
+            f"/api/mobile/devices/{device_id}", headers=headers
+        ) as resp:
+            assert resp.status == 403, "device token must not revoke devices"
+    finally:
+        await client.close()
+        device_tokens._pair_codes.clear()
+        pair_routes._claim_attempts.clear()
+        device_tokens._devices_cache = None

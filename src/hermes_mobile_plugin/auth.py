@@ -76,8 +76,8 @@ def _expected_key(app: Optional[Any] = None) -> Optional[str]:
         # rest of the gateway enforces Bearer auth.
         import os
         key = os.environ.get("API_SERVER_KEY") or None
-        _expected_key_cache = (now, key)
-        return key
+    _expected_key_cache = (now, key)
+    return key
 
 
 def _get_allow_keyless(config: Optional[dict] = None) -> bool:

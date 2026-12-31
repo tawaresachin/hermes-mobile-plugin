@@ -62,6 +62,19 @@ def test_keyless_adapter_falls_back_to_config_chain():
         assert auth._expected_key(None) is None
 
 
+def test_expected_key_config_chain_returns_configured_key():
+    """Finding 1 regression (PR #8): a key configured in config.yaml
+    (platforms.api_server.extra.key) must resolve when no adapter is mounted.
+    The PR indented the cache-write and return into the `if not key:` branch,
+    so the adapter-less, config-keyed path fell off the end of _expected_key
+    and returned None — a fail-closed lockout. Pin the config chain so a
+    relapse fails the suite."""
+    with patch.object(auth, "_expected_key_cache", (-1e9, None)), \
+         patch.object(auth, "load_hermes_config",
+                      return_value={"platforms": {"api_server": {"extra": {"key": "cfg-key"}}}}):
+        assert auth._expected_key(None) == "cfg-key"
+
+
 def test_authorized_fails_closed_when_key_unresolved():
     """A key that cannot be RESOLVED is not a keyless gateway. The old code
     fell back to the cached value (None on a cold start), running every gated
@@ -112,6 +125,29 @@ def test_keyless_opt_in_rejects_presented_but_invalid_bearer():
     with patch.object(auth, "_expected_key_cache", (sys.float_info.max, None)), \
          patch.object(auth, "_verify_device_token", return_value=None):
         assert auth._authorized(req) is False
+
+
+def test_keyless_opt_in_does_not_open_gateway_only_route():
+    """F2a regression: allow_keyless reopens the keyless CHAT surface only.
+    A require_gateway route must still refuse a credential-less caller even
+    with the opt-in on — otherwise enabling keyless chat would silently
+    reopen PTY / providers / updates / device-revoke (the S3 promise)."""
+    import asyncio
+
+    @auth.require_gateway
+    async def gateway_route(request):
+        return web.json_response({"ok": True})
+
+    req = types.SimpleNamespace(
+        app={"config": {"plugins": {"hermes-mobile-plugin": {"allow_keyless": True}}}},
+        headers={},
+        remote="10.0.0.5",
+    )
+    with patch.object(auth, "_expected_key_cache", (sys.float_info.max, None)):
+        resp = asyncio.run(gateway_route(req))
+    assert resp.status == 401, (
+        "keyless opt-in must not open a gateway-only route (S3/F2a)"
+    )
 
 
 def test_failed_auth_throttle_locks_caller_and_clears_on_success():
